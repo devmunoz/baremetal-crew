@@ -8,7 +8,17 @@
 
 set -euo pipefail
 
-SRC_DIR="$( cd "$( dirname "${BASH_SOURCE[0]:-$0}" )" && pwd )"
+SCRIPT_SOURCE="${BASH_SOURCE[0]:-}"
+if [ -z "${SCRIPT_SOURCE}" ]; then
+    RUNNING_STANDALONE=true
+    SRC_DIR="standalone (stdin)"
+else
+    RUNNING_STANDALONE=false
+    SRC_DIR="$( cd "$( dirname "${SCRIPT_SOURCE}" )" && pwd )"
+    if [ ! -d "${SRC_DIR}/knowledge" ] || [ ! -d "${SRC_DIR}/crew" ] || [ ! -d "${SRC_DIR}/bin" ]; then
+        RUNNING_STANDALONE=true
+    fi
+fi
 TARGET_DIR="."
 DEPRECATED_INDEX_FLAG=false
 YES_TO_ALL=false
@@ -124,11 +134,6 @@ if [ "${DEPRECATED_INDEX_FLAG}" = true ]; then
     echo "       Use '.bmc-stuff/bin/bmc-index-skills list' and 'install <skill>' on demand."
 fi
 
-RUNNING_STANDALONE=false
-if [ ! -d "${SRC_DIR}/knowledge" ] || [ ! -d "${SRC_DIR}/crew" ] || [ ! -d "${SRC_DIR}/bin" ]; then
-    RUNNING_STANDALONE=true
-fi
-
 TMP_DOWNLOAD_DIR=""
 cleanup_download() {
     if [ -n "${TMP_DOWNLOAD_DIR}" ] && [ -d "${TMP_DOWNLOAD_DIR}" ]; then
@@ -165,7 +170,7 @@ if [ "${RUNNING_STANDALONE}" = true ]; then
     echo "-> Standalone installation detected. Fetching latest release package..."
     TMP_DOWNLOAD_DIR=$(mktemp -d)
     TARBALL_PATH="${TMP_DOWNLOAD_DIR}/baremetal-crew.tar.gz"
-    PUBLIC_URL="https://github.com/devmunoz/baremetal-crew/releases/latest/download/baremetal-crew.tar.gz"
+    PUBLIC_URL="${BMC_RELEASE_URL:-https://github.com/devmunoz/baremetal-crew/releases/latest/download/baremetal-crew.tar.gz}"
     if ! curl -L -f -o "${TARBALL_PATH}" "${PUBLIC_URL}"; then
         echo
         echo "Error: Release download failed from ${PUBLIC_URL}." >&2
