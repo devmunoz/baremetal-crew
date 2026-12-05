@@ -2,17 +2,15 @@
 
 # Baremetal-Crew Installer Script
 # Usage:
-#   ./install.sh [target_directory]
+#   ./install.sh [target_directory] [options]
 # Example:
-#   ./install.sh .
+#   ./install.sh . -y
 
 set -euo pipefail
 
-# Determine source directory (where this script resides)
 SRC_DIR="$( cd "$( dirname "${BASH_SOURCE[0]:-$0}" )" && pwd )"
-# Parse arguments
 TARGET_DIR="."
-INDEX_SKILLS=false
+DEPRECATED_INDEX_FLAG=false
 YES_TO_ALL=false
 
 CONFIG_RUNTIME="${BMC_RUNTIME:-}"
@@ -20,11 +18,9 @@ CONFIG_WORKTREES="${BMC_WORKTREES:-}"
 CONFIG_MAX_PING_PONG="${BMC_MAX_PING_PONG:-}"
 CONFIG_COMMUNICATION="${BMC_COMMUNICATION:-}"
 CONFIG_PR_DEMO_MODE="${BMC_PR_DEMO_MODE:-}"
-CONFIG_TG_AUTO_CHECK_BLUEPRINT="${BMC_TG_AUTO_CHECK_BLUEPRINT:-}"
 
-# Support environment variable override
 if [ "${BMC_INDEX_SKILLS:-}" = "true" ]; then
-    INDEX_SKILLS=true
+    DEPRECATED_INDEX_FLAG=true
 fi
 
 print_help() {
@@ -34,26 +30,30 @@ print_help() {
     echo "  $0 [target_directory] [options]"
     echo
     echo "Options:"
-    echo "  -h, --help            Show this help message and exit"
-    echo "  -y, --yes             Automatic yes to prompts (non-interactive friendly)"
-    echo "  -i, --index-skills     Clone and index the pre-approved skills repositories"
-    echo "  --runtime <docker|local>  Set target runtime environment (default: docker)"
-    echo "  --worktrees           Enable git worktree workspace isolation (default: false)"
-    echo "  --no-worktrees        Disable git worktree workspace isolation"
-    echo "  --max-ping-pong <N>   Set max ping-pong retries between Dev/QA (default: 3)"
-    echo "  --communication <ste100|caveman> Set default communication standard (default: ste100)"
-    echo "  --pr-demo-mode <embed|reference|minimal> Set DEMO placement in Pull Requests (default: embed)"
-    echo "  --tg-auto-check-blueprint Enable automatic Tech Guru audit on blueprint draft (default: false)"
-    echo "  --no-tg-auto-check-blueprint Disable automatic Tech Guru audit on blueprint draft"
+    echo "  -h, --help                 Show this help message and exit"
+    echo "  -y, --yes                  Automatic yes to prompts (non-interactive friendly)"
+    echo "  --runtime <docker|local>   Set target runtime environment (default: docker)"
+    echo "  --worktrees                Enable git worktree workspace isolation (default: false)"
+    echo "  --no-worktrees             Disable git worktree workspace isolation"
+    echo "  --max-ping-pong <N>        Set max ping-pong retries between Dev/QA (default: 3)"
+    echo "  --communication <mode>     Set communication mode (direct|ste100|caveman, default: direct)"
+    echo "  --pr-demo-mode <mode>      Set DEMO placement in PRs (embed|reference|minimal, default: embed)"
     echo
     echo "Environment Variables:"
-    echo "  BMC_INDEX_SKILLS      Set to 'true' to force skills indexing"
-    echo "  BMC_RUNTIME           Set target runtime (docker/local)"
-    echo "  BMC_WORKTREES         Set worktrees enabled (true/false)"
-    echo "  BMC_MAX_PING_PONG     Set max ping-pong retries"
-    echo "  BMC_COMMUNICATION     Set communication mode (ste100/caveman)"
-    echo "  BMC_PR_DEMO_MODE      Set PR DEMO mode (reference/embed/minimal)"
-    echo "  BMC_TG_AUTO_CHECK_BLUEPRINT Set automatic Tech Guru audit (true/false)"
+    echo "  BMC_RUNTIME                Set target runtime (docker/local)"
+    echo "  BMC_WORKTREES              Set worktrees enabled (true/false)"
+    echo "  BMC_MAX_PING_PONG          Set max ping-pong retries"
+    echo "  BMC_COMMUNICATION          Set communication mode (direct/ste100/caveman)"
+    echo "  BMC_PR_DEMO_MODE           Set PR DEMO mode (embed/reference/minimal)"
+}
+
+require_arg() {
+    local flag="$1"
+    local val="${2:-}"
+    if [ -z "$val" ] || [[ "$val" == -* ]]; then
+        echo "Error: Option ${flag} requires a value." >&2
+        exit 1
+    fi
 }
 
 while [[ $# -gt 0 ]]; do
@@ -67,10 +67,11 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         -i|--index-skills)
-            INDEX_SKILLS=true
+            DEPRECATED_INDEX_FLAG=true
             shift
             ;;
         --runtime)
+            require_arg "$1" "${2:-}"
             CONFIG_RUNTIME="$2"
             shift 2
             ;;
@@ -83,28 +84,23 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --max-ping-pong)
+            require_arg "$1" "${2:-}"
             CONFIG_MAX_PING_PONG="$2"
             shift 2
             ;;
         --communication)
+            require_arg "$1" "${2:-}"
             CONFIG_COMMUNICATION="$2"
             shift 2
             ;;
         --pr-demo-mode)
+            require_arg "$1" "${2:-}"
             CONFIG_PR_DEMO_MODE="$2"
             shift 2
             ;;
-        --tg-auto-check-blueprint)
-            CONFIG_TG_AUTO_CHECK_BLUEPRINT=true
-            shift
-            ;;
-        --no-tg-auto-check-blueprint)
-            CONFIG_TG_AUTO_CHECK_BLUEPRINT=false
-            shift
-            ;;
         -*)
-            echo "Error: Unknown option $1"
-            echo "Use -h or --help for usage information."
+            echo "Error: Unknown option $1" >&2
+            echo "Use -h or --help for usage information." >&2
             exit 1
             ;;
         *)
@@ -114,7 +110,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# Resolve target directory to absolute path
+mkdir -p "${TARGET_DIR}"
 TARGET_DIR="$( cd "${TARGET_DIR}" && pwd )"
 
 echo "============================================="
@@ -123,14 +119,16 @@ echo " Source: ${SRC_DIR}"
 echo " Target: ${TARGET_DIR}"
 echo "============================================="
 
-# Detect standalone execution
-# If running standalone (e.g. downloaded via curl), these directories won't exist locally
+if [ "${DEPRECATED_INDEX_FLAG}" = true ]; then
+    echo "[NOTE] -i/--index-skills bulk cloning was removed in v2."
+    echo "       Use '.bmc-stuff/bin/bmc-index-skills list' and 'install <skill>' on demand."
+fi
+
 RUNNING_STANDALONE=false
 if [ ! -d "${SRC_DIR}/knowledge" ] || [ ! -d "${SRC_DIR}/crew" ] || [ ! -d "${SRC_DIR}/bin" ]; then
     RUNNING_STANDALONE=true
 fi
 
-# Clean up variables if trap is called
 TMP_DOWNLOAD_DIR=""
 cleanup_download() {
     if [ -n "${TMP_DOWNLOAD_DIR}" ] && [ -d "${TMP_DOWNLOAD_DIR}" ]; then
@@ -140,7 +138,6 @@ cleanup_download() {
 }
 trap cleanup_download EXIT INT TERM
 
-# Helper to insert version metadata into MANIFESTO.md
 update_manifesto_title() {
     local file="$1"
     local version="$2"
@@ -171,33 +168,30 @@ if [ "${RUNNING_STANDALONE}" = true ]; then
     PUBLIC_URL="https://github.com/devmunoz/baremetal-crew/releases/latest/download/baremetal-crew.tar.gz"
     if ! curl -L -f -o "${TARBALL_PATH}" "${PUBLIC_URL}"; then
         echo
-        echo "Error: Release download failed from ${PUBLIC_URL}."
+        echo "Error: Release download failed from ${PUBLIC_URL}." >&2
         exit 1
     fi
-
     echo "-> Unpacking release package..."
     tar -xzf "${TARBALL_PATH}" -C "${TMP_DOWNLOAD_DIR}"
-    
-    # Re-route the source directory to point to the unpacked contents
     SRC_DIR="${TMP_DOWNLOAD_DIR}"
 fi
 
-# Confirmation prompt in interactive mode
+# Interactive confirmation (strictly skipped when YES_TO_ALL=true)
 if [ -t 0 ] && [ "${YES_TO_ALL}" = "false" ]; then
     echo "============================================="
     echo " Baremetal-Crew Installation Information"
     echo " Target: ${TARGET_DIR}"
     echo
     echo " The following changes will be made in the target directory:"
-    echo "   - Create: .bmc-stuff/ (knowledge base and CLI tools)"
-    echo "   - Create: .agents/skills/ (crew role skill definitions)"
-    echo "   - Initialize or update: AGENTS.md (in the repository root)"
+    echo "   - Sync: .bmc-stuff/knowledge/ and .bmc-stuff/bin/"
+    echo "   - Sync: .agents/skills/ (primary crew role definitions)"
+    echo "   - Initialize or update: AGENTS.md"
     if [ -f "${TARGET_DIR}/.bmc-stuff/config.json" ]; then
-        echo "   - Preserve: .bmc-stuff/config.json (existing framework configuration)"
+        echo "   - Preserve & migrate: .bmc-stuff/config.json"
     else
-        echo "   - Initialize: .bmc-stuff/config.json (framework configuration)"
+        echo "   - Initialize: .bmc-stuff/config.json"
     fi
-    echo "   - Initialize: .github/pull_request_template.md (if no PR template exists)"
+    echo "   - Initialize: .github/pull_request_template.md (if none exists)"
     echo "============================================="
     read -p "Do you want to proceed with the installation? [y/N]: " -n 1 -r
     echo
@@ -222,7 +216,7 @@ if [ -t 0 ] && [ "${YES_TO_ALL}" = "false" ]; then
     fi
 fi
 
-# 1. Create target sandbox directories
+# 1. Create target sandbox directories (preserving existing work/ and crew.db)
 echo "-> Creating directories..."
 mkdir -p "${TARGET_DIR}/.bmc-stuff/bin"
 mkdir -p "${TARGET_DIR}/.bmc-stuff/work"
@@ -235,24 +229,34 @@ else
     VERSION=$(git -C "${SRC_DIR}" describe --tags --abbrev=0 2>/dev/null || echo "local")
 fi
 
-# 2. Copy Knowledge Base (including templates)
-echo "-> Copying Knowledge Base and templates..."
-cp -R "${SRC_DIR}/knowledge" "${TARGET_DIR}/.bmc-stuff/"
+# 2. Cleanly sync Knowledge Base (removes retired v1 docs while preserving work/)
+echo "-> Syncing Knowledge Base and templates..."
+rm -rf "${TARGET_DIR}/.bmc-stuff/knowledge"
+cp -R "${SRC_DIR}/knowledge" "${TARGET_DIR}/.bmc-stuff/knowledge"
 update_manifesto_title "${TARGET_DIR}/.bmc-stuff/knowledge/MANIFESTO.md" "${VERSION}"
 echo "${VERSION}" > "${TARGET_DIR}/.bmc-stuff/knowledge/VERSION"
 
-# 3. Copy CLI helpers directly into .bmc-stuff/bin/
-echo "-> Copying CLI helpers..."
+# 3. Copy CLI helpers into .bmc-stuff/bin/ and clean legacy v1 root symlinks
+echo "-> Installing CLI helpers..."
 cp "${SRC_DIR}/bin/bmc-log" "${TARGET_DIR}/.bmc-stuff/bin/bmc-log"
 chmod +x "${TARGET_DIR}/.bmc-stuff/bin/bmc-log"
 cp "${SRC_DIR}/bin/bmc-index-skills" "${TARGET_DIR}/.bmc-stuff/bin/bmc-index-skills"
 chmod +x "${TARGET_DIR}/.bmc-stuff/bin/bmc-index-skills"
 cp "${SRC_DIR}/bin/bmc-config" "${TARGET_DIR}/.bmc-stuff/bin/bmc-config"
 chmod +x "${TARGET_DIR}/.bmc-stuff/bin/bmc-config"
-ln -sf .bmc-stuff/bin/bmc-log "${TARGET_DIR}/bmc-log"
-ln -sf .bmc-stuff/bin/bmc-config "${TARGET_DIR}/bmc-config"
 
-# 4. Initialize or preserve Framework Configuration (.bmc-stuff/config.json)
+for legacy_link in "bmc-log" "bmc-config"; do
+    link_path="${TARGET_DIR}/${legacy_link}"
+    if [ -L "${link_path}" ]; then
+        link_target=$(readlink "${link_path}" || true)
+        if [[ "${link_target}" == *".bmc-stuff/bin/${legacy_link}" ]]; then
+            rm "${link_path}"
+            echo "   Removed legacy root symlink: ${legacy_link}"
+        fi
+    fi
+done
+
+# 4. Initialize or migrate Framework Configuration (.bmc-stuff/config.json)
 INIT_ARGS=()
 [ -n "${CONFIG_RUNTIME}" ] && INIT_ARGS+=(--runtime "${CONFIG_RUNTIME}")
 if [ "${CONFIG_WORKTREES}" = "true" ]; then
@@ -263,11 +267,6 @@ fi
 [ -n "${CONFIG_MAX_PING_PONG}" ] && INIT_ARGS+=(--max-ping-pong "${CONFIG_MAX_PING_PONG}")
 [ -n "${CONFIG_COMMUNICATION}" ] && INIT_ARGS+=(--communication "${CONFIG_COMMUNICATION}")
 [ -n "${CONFIG_PR_DEMO_MODE}" ] && INIT_ARGS+=(--pr-demo-mode "${CONFIG_PR_DEMO_MODE}")
-if [ "${CONFIG_TG_AUTO_CHECK_BLUEPRINT}" = "true" ]; then
-    INIT_ARGS+=(--tg-auto-check-blueprint)
-elif [ "${CONFIG_TG_AUTO_CHECK_BLUEPRINT}" = "false" ]; then
-    INIT_ARGS+=(--no-tg-auto-check-blueprint)
-fi
 
 if [ ! -f "${TARGET_DIR}/.bmc-stuff/config.json" ]; then
     echo "-> Initializing framework configuration..."
@@ -276,27 +275,67 @@ if [ ! -f "${TARGET_DIR}/.bmc-stuff/config.json" ]; then
         --runtime "${CONFIG_RUNTIME:-docker}" \
         $([ "${CONFIG_WORKTREES:-false}" = "true" ] && echo "--worktrees" || echo "--no-worktrees") \
         --max-ping-pong "${CONFIG_MAX_PING_PONG:-3}" \
-        --communication "${CONFIG_COMMUNICATION:-ste100}" \
-        --pr-demo-mode "${CONFIG_PR_DEMO_MODE:-embed}" \
-        $([ "${CONFIG_TG_AUTO_CHECK_BLUEPRINT:-false}" = "true" ] && echo "--tg-auto-check-blueprint" || echo "--no-tg-auto-check-blueprint")
+        --communication "${CONFIG_COMMUNICATION:-direct}" \
+        --pr-demo-mode "${CONFIG_PR_DEMO_MODE:-embed}"
 else
     echo "-> Existing framework configuration found at .bmc-stuff/config.json."
     "${TARGET_DIR}/.bmc-stuff/bin/bmc-config" set version "${VERSION}" > /dev/null
     if [ ${#INIT_ARGS[@]} -gt 0 ]; then
         echo "   Applying explicit configuration overrides..."
-        "${TARGET_DIR}/.bmc-stuff/bin/bmc-config" init "${INIT_ARGS[@]}"
+        "${TARGET_DIR}/.bmc-stuff/bin/bmc-config" init "${INIT_ARGS[@]}" > /dev/null
     else
-        echo "   Skipping overwrite to preserve existing settings."
+        echo "   Preserved existing settings (migrated schema & version)."
     fi
 fi
-# 5. Copy PO, SA, Dev, QA, and Guru skills to target .agents/skills/
+
+# 5. Cleanly install primary crew skills and remove retired BMC crew skills
 echo "-> Installing primary crew skills to .agents/skills/..."
-# We recreate the folder structure for each crew skill to ensure SKILL.md is in the right place
 for crew_dir in "${SRC_DIR}/crew/"*; do
     if [ -d "${crew_dir}" ]; then
         crew_name=$(basename "${crew_dir}")
-        mkdir -p "${TARGET_DIR}/.agents/skills/${crew_name}"
-        cp -R "${crew_dir}/"* "${TARGET_DIR}/.agents/skills/${crew_name}/"
+        dest_skill="${TARGET_DIR}/.agents/skills/${crew_name}"
+        rm -rf "${dest_skill}"
+        mkdir -p "${dest_skill}"
+        cp -R "${crew_dir}/"* "${dest_skill}/"
+        python3 - "${dest_skill}/.bmc-skill.json" "${crew_name}" "${VERSION}" <<'PYEOF'
+import json, sys
+path, name, version = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(path, "w", encoding="utf-8") as f:
+    json.dump({"name": name, "managed_by": "bmc", "kind": "crew", "version": version}, f, indent=2)
+    f.write("\n")
+PYEOF
+    fi
+done
+
+for existing_dir in "${TARGET_DIR}/.agents/skills/"*; do
+    if [ ! -d "${existing_dir}" ]; then
+        continue
+    fi
+    skill_name=$(basename "${existing_dir}")
+    if [ -d "${SRC_DIR}/crew/${skill_name}" ]; then
+        continue
+    fi
+    is_retired_bmc=false
+    if [ -f "${existing_dir}/.bmc-skill.json" ]; then
+        if python3 - "${existing_dir}/.bmc-skill.json" <<'PYEOF'
+import json, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as f:
+        d = json.load(f)
+    sys.exit(0 if d.get("managed_by") == "bmc" and d.get("kind") == "crew" else 1)
+except Exception:
+    sys.exit(1)
+PYEOF
+        then
+            is_retired_bmc=true
+        fi
+    elif [ "${skill_name}" = "tech-guru" ] && [ -f "${existing_dir}/SKILL.md" ] && grep -q "# tech-guru (Advisory Guru Skill)" "${existing_dir}/SKILL.md"; then
+        is_retired_bmc=true
+    fi
+
+    if [ "${is_retired_bmc}" = true ]; then
+        rm -rf "${existing_dir}"
+        echo "   Removed retired BMC crew skill: ${skill_name}"
     fi
 done
 
@@ -308,7 +347,7 @@ else
     echo "-> Existing AGENTS.md found in target root."
     if ! grep -q "Baremetal-Crew" "${TARGET_DIR}/AGENTS.md"; then
         echo "   No Baremetal-Crew reference found. Appending integration block..."
-        printf "\n## 🤖 Baremetal-Crew (BMC) Integration\n> [!IMPORTANT]\n> The CBO must check this \`AGENTS.md\` file against the framework guidelines (Setup, Build, Testing, and Conventions) to align both when running the agentic process with the framework for the first time.\n*   This project is developed using the Baremetal-Crew framework.\n*   For roles, workflows, phase transitions, and guardrails, refer to the [Manifesto](.bmc-stuff/knowledge/MANIFESTO.md) only when executing crew role transitions or logging tasks.\n*   Find the active slice task backlog in \`.bmc-stuff/work/SXX-BLUEPRINT.md\` (where \`SXX\` is the active slice ID, e.g. \`S01\`). To determine the active slice(s), use the centralized helper command: \`.bmc-stuff/bin/bmc-log active\`.\n" >> "${TARGET_DIR}/AGENTS.md"
+        printf "\n## Baremetal-Crew (BMC) Integration\n*   This project uses the Baremetal-Crew framework.\n*   Refer to [MANIFESTO.md](.bmc-stuff/knowledge/MANIFESTO.md) when executing crew roles or logging slices.\n*   Check active slices with \`.bmc-stuff/bin/bmc-log active\`.\n" >> "${TARGET_DIR}/AGENTS.md"
     else
         echo "   Baremetal-Crew reference already present. Skipping merge."
     fi
@@ -338,36 +377,48 @@ if [ -z "${EXISTING_PR_TEMPLATE}" ]; then
     mkdir -p "${TARGET_DIR}/.github"
     cp "${SRC_DIR}/knowledge/templates/PULL_REQUEST_TEMPLATE.md" "${TARGET_DIR}/.github/pull_request_template.md"
 else
-    echo "-> Existing pull request template found at ${EXISTING_PR_TEMPLATE}."
-    if [ -f "${EXISTING_PR_TEMPLATE}" ] && grep -q "Baremetal-Crew" "${EXISTING_PR_TEMPLATE}"; then
-        echo "   Baremetal-Crew template already present. Skipping overwrite."
-        echo "   Warning: Inspect .bmc-stuff/knowledge/templates/PULL_REQUEST_TEMPLATE.md to update your template manually."
-    else
-        echo "   Custom pull request template preserved. Skipping overwrite."
-        echo "   Warning: Inspect .bmc-stuff/knowledge/templates/PULL_REQUEST_TEMPLATE.md to integrate BMC validation sections."
-    fi
+    echo "-> Existing pull request template found at ${EXISTING_PR_TEMPLATE}. Preserving."
 fi
 
-# 8. Optional indexing of skills
-echo
-if [ "${INDEX_SKILLS}" = "true" ]; then
-    echo "-> Executing pre-approved skills indexing and updating existing .agents/skills..."
-    "${TARGET_DIR}/.bmc-stuff/bin/bmc-index-skills" --target "${TARGET_DIR}"
-elif [ -t 0 ]; then
-    read -p "Do you want to clone and index the pre-approved skills repositories now? (Requires git & internet) [y/N]: " -n 1 -r
+# 8. .gitignore hygiene check (read-only warning, never mutates .gitignore)
+MISSING_IGNORES=()
+IS_GIT_REPO=false
+if git -C "${TARGET_DIR}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    IS_GIT_REPO=true
+fi
+
+for pattern in ".bmc-stuff/crew.db" ".bmc-stuff/worktrees/" ".bmc-stuff/skills-cache/"; do
+    is_ignored=false
+    if [ "${IS_GIT_REPO}" = true ]; then
+        probe_path="${pattern}"
+        if [[ "${pattern}" == */ ]]; then
+            probe_path="${pattern}probe"
+        fi
+        if git -C "${TARGET_DIR}" check-ignore -q "${probe_path}" 2>/dev/null; then
+            is_ignored=true
+        fi
+    elif [ -f "${TARGET_DIR}/.gitignore" ]; then
+        if grep -qF "${pattern}" "${TARGET_DIR}/.gitignore" || grep -qF "${pattern%/}" "${TARGET_DIR}/.gitignore"; then
+            is_ignored=true
+        fi
+    fi
+    if [ "${is_ignored}" = false ]; then
+        MISSING_IGNORES+=("${pattern}")
+    fi
+done
+
+if [ ${#MISSING_IGNORES[@]} -gt 0 ]; then
     echo
-    if [[ $REPLY =~ ^[Yy]$ ]]; then
-        "${TARGET_DIR}/.bmc-stuff/bin/bmc-index-skills" --target "${TARGET_DIR}"
-    else
-        echo "Skipping skills indexing. You can run '.bmc-stuff/bin/bmc-index-skills' at any time."
-    fi
-else
-    echo "Non-interactive shell detected. Skipping skills indexing."
-    echo "You can run '.bmc-stuff/bin/bmc-index-skills' manually or use '-i' / '--index-skills' flag / 'BMC_INDEX_SKILLS=true' env var."
+    echo "[WARNING] The following BMC runtime paths are not ignored in .gitignore:"
+    for pat in "${MISSING_IGNORES[@]}"; do
+        echo "  ${pat}"
+    done
+    echo "Add them to ${TARGET_DIR}/.gitignore (plus .bmc-stuff/crew.db-wal and .bmc-stuff/crew.db-shm)."
 fi
 
+echo
 echo "============================================="
 echo " Baremetal-Crew successfully installed (Version: ${VERSION})!"
 echo " Check '.bmc-stuff/knowledge/MANIFESTO.md' for guidelines."
-echo " Events will log to '.bmc-stuff/crew.db'."
+echo " Events log to '.bmc-stuff/crew.db' via '.bmc-stuff/bin/bmc-log'."
 echo "============================================="

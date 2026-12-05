@@ -1,7 +1,7 @@
 ---
 version: alpha
 name: Brand Name / Theme Name
-description: A short description of the theme and brand identity.
+description: Visual identity and design tokens (Optional — use only for projects with a UI).
 colors:
   primary: "#1A1C1E"
   secondary: "#6C7278"
@@ -37,30 +37,16 @@ components:
     borderRadius: "{rounded.md}"
 ---
 
-# DESIGN.md
-
-This document defines the visual identity, brand rationale, and style guidelines for this repository.
+# DESIGN.md (Optional — UI Projects Only)
 
 ## Overview
-A holistic description of the product's look and feel, brand personality, target audience, and the emotional response the UI should evoke.
+Visual personality, target audience, and intended feel.
 
-## Colors
-Description of the color palette, roles of primary/secondary/tertiary colors, contrast rules, accessibility compliance, and semantic color usage.
+## Colors & Typography
+Color roles, contrast rules, font hierarchy, and readable line heights.
 
-## Typography
-Guidance on typography scales, font selection rationale, readable line heights, and hierarchy alignments.
+## Layout, Elevation & Shapes
+Spacing scale, grid/margins, shadows/overlays, and border-radius conventions.
 
-## Layout
-Rules for spacing scales, grids, margins, responsiveness guidelines, and page-level layouts.
-
-## Elevation & Depth
-Elevation scale, shadow tokens, overlays, and visual hierarchies in three dimensions.
-
-## Shapes
-Rules for rounded corners (border-radius), borders, border widths, and geometric components.
-
-## Components
-Detailed token mappings and visual guidelines for reusable interface components (e.g. Buttons, Inputs, Cards).
-
-## Do's and Don'ts
-A list of concrete visual anti-patterns and approved design practices to maintain aesthetic consistency.
+## Components & Do's/Don'ts
+Token mappings for reusable components and concrete visual anti-patterns to avoid.

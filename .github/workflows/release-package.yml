@@ -24,6 +24,14 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Run unittest suite
+        run: python3 -m unittest discover -s tests -v
+
       - name: Determine SemVer version tag
         id: semver
         run: |
@@ -45,15 +53,17 @@ jobs:
                   ).stdout.split("---COMMIT---") if c.strip()
               ]
 
-              parts = [int(p) for p in latest.lstrip("v").split(".")]
-              major, minor, patch = (parts + [0, 0, 0])[:3]
+              m = re.match(r"^v?(\d+)\.(\d+)\.(\d+)", latest)
+              if not m:
+                  raise SystemExit(f"Invalid SemVer tag: {latest}")
+              major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
 
               has_breaking = any(
-                  "BREAKING CHANGE" in c or re.search(r"^[a-zA-Z]+(?:\([^)]+\))?!:", c)
+                  "BREAKING CHANGE" in c or re.search(r"^[a-zA-Z]+(?:\([^)]+\))?!:", c, re.MULTILINE)
                   for c in commits
               )
               has_feat = any(
-                  re.search(r"^feat(?:\([^)]+\))?:", c)
+                  re.search(r"^feat(?:\([^)]+\))?:", c, re.MULTILINE)
                   for c in commits
               )
 
@@ -69,10 +79,29 @@ jobs:
               f.write(f"tag={tag}\n")
           '
 
-      - name: Build release package
+      - name: Build and verify release package
         run: |
           echo "${{ steps.semver.outputs.tag }}" > knowledge/VERSION
-          tar -czf baremetal-crew.tar.gz bin/ knowledge/ crew/
+          tar -czf baremetal-crew.tar.gz bin/ knowledge/ crew/ install.sh
+          python3 -c '
+          import tarfile
+          with tarfile.open("baremetal-crew.tar.gz", "r:gz") as tf:
+              names = tf.getnames()
+          required = [
+              "knowledge/VERSION",
+              "install.sh",
+              "bin/bmc-log",
+              "knowledge/MANIFESTO.md",
+              "crew/software-architect/SKILL.md",
+          ]
+          for req in required:
+              assert req in names, f"Missing required archive entry: {req}"
+          forbidden = ["tests/", "evals/", "guardrails.md", "principles.md", "tech.md", "tech-guru"]
+          for name in names:
+              for bad in forbidden:
+                  assert bad not in name, f"Forbidden entry in release tarball: {name}"
+          print(f"Verified tarball layout ({len(names)} entries).")
+          '
 
       - name: Create Release and Upload Asset
         uses: softprops/action-gh-release@v2

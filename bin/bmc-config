@@ -1,96 +1,161 @@
 #!/usr/bin/env python3
-import sys
-import os
-import json
 import argparse
+import json
+import os
 import subprocess
-# Resolve config path relative to the script location (one level up from bin/)
-SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
-BMC_STUFF_DIR = os.path.dirname(SCRIPT_DIR)
-CONFIG_PATH = os.path.join(BMC_STUFF_DIR, "config.json")
+import sys
 
-def get_current_framework_version():
-    candidates = [
-        os.path.join(BMC_STUFF_DIR, "knowledge", "VERSION"),
-        os.path.join(os.path.dirname(SCRIPT_DIR), "knowledge", "VERSION"),
-    ]
-    for path in candidates:
-        if os.path.exists(path):
-            try:
-                with open(path, "r", encoding="utf-8") as f:
-                    v = f.read().strip()
-                    if v:
-                        return v
-            except Exception:
-                pass
+
+def resolve_bmc_stuff_dir(script_file=__file__):
+    """Resolve .bmc-stuff directory, anchoring git worktrees to the main repo root."""
+    script_dir = os.path.dirname(os.path.realpath(script_file))
+    fallback_bmc_stuff = os.path.dirname(script_dir)
+    if os.path.basename(fallback_bmc_stuff) == ".bmc-stuff":
+        project_dir = os.path.dirname(fallback_bmc_stuff)
+    else:
+        project_dir = fallback_bmc_stuff
+
     try:
         res = subprocess.run(
-            ["git", "-C", SCRIPT_DIR, "describe", "--tags", "--abbrev=0"],
-            capture_output=True, text=True, check=False
+            ["git", "-C", project_dir, "rev-parse", "--git-common-dir"],
+            capture_output=True, text=True, check=False, timeout=5
         )
         if res.returncode == 0 and res.stdout.strip():
-            return res.stdout.strip()
+            common_dir = res.stdout.strip()
+            if not os.path.isabs(common_dir):
+                common_dir = os.path.normpath(os.path.join(project_dir, common_dir))
+            else:
+                common_dir = os.path.normpath(common_dir)
+            main_root = os.path.dirname(common_dir)
+            candidate = os.path.join(main_root, ".bmc-stuff")
+            if os.path.isdir(candidate):
+                return candidate
     except Exception:
         pass
+    return fallback_bmc_stuff
+
+
+BMC_STUFF_DIR = resolve_bmc_stuff_dir()
+CONFIG_PATH = os.path.join(BMC_STUFF_DIR, "config.json")
+
+VALID_RUNTIMES = ("docker", "local")
+VALID_COMMS = ("direct", "ste100", "caveman")
+VALID_PR_DEMO_MODES = ("embed", "reference", "minimal")
+RETIRED_KEYS = ("tg_auto_check_blueprint",)
+
+KEY_ALIASES = {
+    "version": "version",
+    "ver": "version",
+    "v": "version",
+    "runtime": "runtime",
+    "worktrees": "worktrees",
+    "worktree": "worktrees",
+    "max_ping_pong": "max_ping_pong",
+    "ping_pong": "max_ping_pong",
+    "pingpong": "max_ping_pong",
+    "communication_mode": "communication_mode",
+    "communication": "communication_mode",
+    "comms": "communication_mode",
+    "pr_demo_mode": "pr_demo_mode",
+    "pr_demo": "pr_demo_mode",
+    "pr_mode": "pr_demo_mode",
+    "pr-demo-mode": "pr_demo_mode",
+}
+
+VALID_CANONICAL_KEYS = ("version", "runtime", "worktrees", "max_ping_pong", "communication_mode", "pr_demo_mode")
+
+
+def get_current_framework_version():
+    """Return framework version from knowledge/VERSION or repo git tag if not in sandbox."""
+    version_file = os.path.join(BMC_STUFF_DIR, "knowledge", "VERSION")
+    if os.path.isfile(version_file):
+        try:
+            with open(version_file, "r", encoding="utf-8") as f:
+                v = f.read().strip()
+                if v:
+                    return v
+        except Exception:
+            pass
+
+    if os.path.basename(BMC_STUFF_DIR) != ".bmc-stuff":
+        try:
+            res = subprocess.run(
+                ["git", "-C", BMC_STUFF_DIR, "describe", "--tags", "--abbrev=0"],
+                capture_output=True, text=True, check=False, timeout=5
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                return res.stdout.strip()
+        except Exception:
+            pass
+
     return "unknown"
 
-DEFAULT_CONFIG = {
-    "version": get_current_framework_version(),
-    "runtime": "docker",
-    "worktrees": False,
-    "max_ping_pong": 3,
-    "communication_mode": "ste100",
-    "pr_demo_mode": "embed",
-    "tg_auto_check_blueprint": False
-}
-VALID_RUNTIMES = ["docker", "local"]
-VALID_COMMS = ["ste100", "caveman"]
-VALID_PR_DEMO_MODES = ["reference", "embed", "minimal"]
+
+def default_config():
+    return {
+        "version": get_current_framework_version(),
+        "runtime": "docker",
+        "worktrees": False,
+        "max_ping_pong": 3,
+        "communication_mode": "direct",
+        "pr_demo_mode": "embed",
+    }
+
+
+def sanitize_config(data):
+    """Merge loaded config onto defaults and drop retired keys."""
+    config = default_config()
+    for key, val in data.items():
+        if key in RETIRED_KEYS:
+            continue
+        if key in VALID_CANONICAL_KEYS:
+            config[key] = val
+    return config
+
+
 def load_config():
     if not os.path.exists(CONFIG_PATH):
-        return DEFAULT_CONFIG.copy()
+        return default_config()
     try:
         with open(CONFIG_PATH, "r", encoding="utf-8") as f:
             data = json.load(f)
-            config = DEFAULT_CONFIG.copy()
-            config.update(data)
-            return config
+        if not isinstance(data, dict):
+            raise ValueError("config.json must contain a JSON object.")
+        return sanitize_config(data)
     except Exception as e:
         print(f"Error reading config at {CONFIG_PATH}: {e}")
         sys.exit(1)
 
+
 def save_config(config):
     os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
+    clean = sanitize_config(config)
     try:
         with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-            json.dump(config, f, indent=2)
+            json.dump(clean, f, indent=2)
             f.write("\n")
     except Exception as e:
         print(f"Error writing config to {CONFIG_PATH}: {e}")
         sys.exit(1)
 
+
 def parse_typed_value(key, value_str):
-    k = key.lower()
+    norm_key = KEY_ALIASES.get(key.strip().lower())
+    if not norm_key:
+        print(f"Error: Unknown configuration key '{key}'. Allowed keys: {', '.join(VALID_CANONICAL_KEYS)}.")
+        sys.exit(1)
+
     v = value_str.strip()
 
-    if k in ["worktrees", "worktree"]:
-        if v.lower() in ["true", "1", "yes", "y", "enable", "enabled"]:
+    if norm_key == "worktrees":
+        if v.lower() in ("true", "1", "yes", "y", "enable", "enabled"):
             return "worktrees", True
-        elif v.lower() in ["false", "0", "no", "n", "disable", "disabled"]:
+        if v.lower() in ("false", "0", "no", "n", "disable", "disabled"):
             return "worktrees", False
-        else:
-            print(f"Error: Invalid boolean value '{value_str}' for key '{key}'. Use true/false.")
-            sys.exit(1)
-    elif k in ["tg_auto_check_blueprint", "tg-auto-check-blueprint", "auto_guru", "tg_auto_check"]:
-        if v.lower() in ["true", "1", "yes", "y", "enable", "enabled"]:
-            return "tg_auto_check_blueprint", True
-        elif v.lower() in ["false", "0", "no", "n", "disable", "disabled"]:
-            return "tg_auto_check_blueprint", False
-        else:
-            print(f"Error: Invalid boolean value '{value_str}' for key '{key}'. Use true/false.")
-            sys.exit(1)
+        print(f"Error: Invalid boolean value '{value_str}' for key '{key}'. Use true/false.")
+        sys.exit(1)
 
-    elif k in ["max_ping_pong", "ping_pong", "pingpong"]:
+    if norm_key == "max_ping_pong":
         try:
             val = int(v)
             if val < 1:
@@ -100,53 +165,43 @@ def parse_typed_value(key, value_str):
             print(f"Error: Invalid integer value '{value_str}' for key '{key}'. Must be >= 1.")
             sys.exit(1)
 
-    elif k == "runtime":
+    if norm_key == "runtime":
         if v.lower() not in VALID_RUNTIMES:
             print(f"Error: Invalid runtime '{value_str}'. Allowed: {', '.join(VALID_RUNTIMES)}.")
             sys.exit(1)
         return "runtime", v.lower()
-    elif k in ["version", "ver", "v"]:
+
+    if norm_key == "version":
+        if not v:
+            print("Error: Version cannot be empty.")
+            sys.exit(1)
         return "version", v
 
-    elif k in ["communication_mode", "communication", "comms"]:
+    if norm_key == "communication_mode":
         if v.lower() not in VALID_COMMS:
             print(f"Error: Invalid communication mode '{value_str}'. Allowed: {', '.join(VALID_COMMS)}.")
             sys.exit(1)
         return "communication_mode", v.lower()
-    elif k in ["pr_demo_mode", "pr_demo", "pr_mode", "pr-demo-mode"]:
+
+    if norm_key == "pr_demo_mode":
         if v.lower() not in VALID_PR_DEMO_MODES:
             print(f"Error: Invalid pr_demo_mode '{value_str}'. Allowed: {', '.join(VALID_PR_DEMO_MODES)}.")
             sys.exit(1)
         return "pr_demo_mode", v.lower()
 
-    else:
-        # Generic string setting
-        return key, value_str
+    print(f"Error: Unhandled key '{key}'.")
+    sys.exit(1)
+
 
 def cmd_show():
     config = load_config()
     print(json.dumps(config, indent=2))
 
+
 def cmd_get(key):
     config = load_config()
-    normalized_key = key.lower()
-    # Map common aliases
-    alias_map = {
-        "worktree": "worktrees",
-        "ping_pong": "max_ping_pong",
-        "pingpong": "max_ping_pong",
-        "communication": "communication_mode",
-        "comms": "communication_mode",
-        "pr_demo": "pr_demo_mode",
-        "pr_mode": "pr_demo_mode",
-        "pr-demo-mode": "pr_demo_mode",
-        "auto_guru": "tg_auto_check_blueprint",
-        "tg-auto-check-blueprint": "tg_auto_check_blueprint",
-        "tg_auto_check": "tg_auto_check_blueprint"
-    }
-    target_key = alias_map.get(normalized_key, normalized_key)
-    
-    if target_key in config:
+    target_key = KEY_ALIASES.get(key.strip().lower())
+    if target_key and target_key in config:
         val = config[target_key]
         if isinstance(val, bool):
             print("true" if val else "false")
@@ -156,6 +211,7 @@ def cmd_get(key):
         print(f"Error: Key '{key}' not found in configuration.")
         sys.exit(1)
 
+
 def cmd_set(key, value_str):
     config = load_config()
     norm_key, parsed_value = parse_typed_value(key, value_str)
@@ -163,53 +219,41 @@ def cmd_set(key, value_str):
     save_config(config)
     print(f"[CONFIG] Set '{norm_key}' = {parsed_value}")
 
-def cmd_init(version=None, runtime=None, worktrees=None, max_ping_pong=None, communication_mode=None, pr_demo_mode=None, tg_auto_check_blueprint=None):
-    config = DEFAULT_CONFIG.copy()
-    if os.path.exists(CONFIG_PATH):
-        config = load_config()
+
+def cmd_init(version=None, runtime=None, worktrees=None, max_ping_pong=None, communication_mode=None, pr_demo_mode=None):
+    config = load_config()
 
     if version is not None:
         config["version"] = version.strip()
-    elif "version" not in config or config["version"] in ["1.1.0", "unknown"]:
+    elif not config.get("version") or config["version"] == "unknown":
         config["version"] = get_current_framework_version()
-    if runtime is not None:
-        if runtime.lower() not in VALID_RUNTIMES:
-            print(f"Error: Invalid runtime '{runtime}'. Allowed: {', '.join(VALID_RUNTIMES)}.")
-            sys.exit(1)
-        config["runtime"] = runtime.lower()
 
+    if runtime is not None:
+        config["runtime"] = runtime
     if worktrees is not None:
         config["worktrees"] = bool(worktrees)
-
     if max_ping_pong is not None:
         if max_ping_pong < 1:
             print("Error: max_ping_pong must be >= 1.")
             sys.exit(1)
         config["max_ping_pong"] = int(max_ping_pong)
-
     if communication_mode is not None:
-        if communication_mode.lower() not in VALID_COMMS:
-            print(f"Error: Invalid communication mode '{communication_mode}'. Allowed: {', '.join(VALID_COMMS)}.")
-            sys.exit(1)
-        config["communication_mode"] = communication_mode.lower()
-
+        config["communication_mode"] = communication_mode
     if pr_demo_mode is not None:
-        if pr_demo_mode.lower() not in VALID_PR_DEMO_MODES:
-            print(f"Error: Invalid pr_demo_mode '{pr_demo_mode}'. Allowed: {', '.join(VALID_PR_DEMO_MODES)}.")
-            sys.exit(1)
-        config["pr_demo_mode"] = pr_demo_mode.lower()
-    if tg_auto_check_blueprint is not None:
-        config["tg_auto_check_blueprint"] = bool(tg_auto_check_blueprint)
+        config["pr_demo_mode"] = pr_demo_mode
+
     save_config(config)
     print(f"[CONFIG] Initialized configuration at {CONFIG_PATH}")
-    print(json.dumps(config, indent=2))
+    print(json.dumps(sanitize_config(config), indent=2))
+
 
 def print_usage():
     print("Usage:")
     print("  bmc-config show")
     print("  bmc-config get <key>")
     print("  bmc-config set <key> <value>")
-    print("  bmc-config init [--version V] [--runtime docker|local] [--worktrees] [--no-worktrees] [--max-ping-pong N] [--communication ste100|caveman] [--pr-demo-mode reference|embed|minimal] [--tg-auto-check-blueprint] [--no-tg-auto-check-blueprint]")
+    print("  bmc-config init [--version V] [--runtime docker|local] [--worktrees|--no-worktrees] [--max-ping-pong N] [--communication direct|ste100|caveman] [--pr-demo-mode embed|reference|minimal]")
+
 
 def main():
     if len(sys.argv) < 2:
@@ -218,7 +262,10 @@ def main():
 
     action = sys.argv[1].lower()
 
-    if action == "show":
+    if action in ("-h", "--help", "help"):
+        print_usage()
+        sys.exit(0)
+    elif action == "show":
         cmd_show()
     elif action == "get":
         if len(sys.argv) < 3:
@@ -241,8 +288,6 @@ def main():
         parser.add_argument("--max-ping-pong", type=int)
         parser.add_argument("--communication", choices=VALID_COMMS)
         parser.add_argument("--pr-demo-mode", choices=VALID_PR_DEMO_MODES)
-        parser.add_argument("--tg-auto-check-blueprint", dest="tg_auto_check_blueprint", action="store_true", default=None)
-        parser.add_argument("--no-tg-auto-check-blueprint", dest="tg_auto_check_blueprint", action="store_false")
         args = parser.parse_args(sys.argv[2:])
         cmd_init(
             version=args.version,
@@ -251,14 +296,12 @@ def main():
             max_ping_pong=args.max_ping_pong,
             communication_mode=args.communication,
             pr_demo_mode=args.pr_demo_mode,
-            tg_auto_check_blueprint=args.tg_auto_check_blueprint
         )
-    elif action in ["-h", "--help", "help"]:
-        print_usage()
     else:
         print(f"Error: Unknown action '{action}'.")
         print_usage()
         sys.exit(1)
+
 
 if __name__ == "__main__":
     main()

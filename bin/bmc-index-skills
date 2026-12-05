@@ -1,302 +1,465 @@
 #!/usr/bin/env python3
-import sys
-import os
-import json
-import subprocess
-import shutil
-import tempfile
 import argparse
+import json
+import os
+import re
+import shutil
+import ssl
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.error
+import urllib.request
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_ARCHIVE_URL_TEMPLATE = "https://github.com/{repo}/archive/{sha}.tar.gz"
+IGNORED_ITEMS = {".git", ".DS_Store", "__pycache__", ".gitignore", "package-lock.json", "yarn.lock", "pnpm-lock.yaml"}
+SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+
+
+def resolve_bmc_stuff_dir(script_file=__file__):
+    """Resolve .bmc-stuff directory, anchoring git worktrees to the main repo root."""
+    script_dir = os.path.dirname(os.path.realpath(script_file))
+    fallback_bmc_stuff = os.path.dirname(script_dir)
+    if os.path.basename(fallback_bmc_stuff) == ".bmc-stuff":
+        project_dir = os.path.dirname(fallback_bmc_stuff)
+    else:
+        project_dir = fallback_bmc_stuff
+
+    try:
+        res = subprocess.run(
+            ["git", "-C", project_dir, "rev-parse", "--git-common-dir"],
+            capture_output=True, text=True, check=False, timeout=5
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            common_dir = res.stdout.strip()
+            if not os.path.isabs(common_dir):
+                common_dir = os.path.normpath(os.path.join(project_dir, common_dir))
+            else:
+                common_dir = os.path.normpath(common_dir)
+            main_root = os.path.dirname(common_dir)
+            candidate = os.path.join(main_root, ".bmc-stuff")
+            if os.path.isdir(candidate):
+                return candidate
+    except Exception:
+        pass
+    return fallback_bmc_stuff
+
 
 def resolve_paths(target_dir=None):
     if target_dir:
         project_root = os.path.abspath(target_dir)
+        bmc_stuff = os.path.join(project_root, ".bmc-stuff")
+        bmc_stuff_dir = bmc_stuff if os.path.isdir(bmc_stuff) else project_root
     else:
-        project_root = os.getcwd()
-        
-    bmc_stuff = os.path.join(project_root, ".bmc-stuff")
-    if os.path.exists(bmc_stuff):
-        bmc_stuff_dir = bmc_stuff
-    else:
-        bmc_stuff_dir = project_root
-        
+        bmc_stuff_dir = resolve_bmc_stuff_dir()
+        if os.path.basename(bmc_stuff_dir) == ".bmc-stuff":
+            project_root = os.path.dirname(bmc_stuff_dir)
+        else:
+            project_root = bmc_stuff_dir
+
     catalog_path = os.path.join(bmc_stuff_dir, "knowledge", "skills-catalog.json")
-    if not os.path.exists(catalog_path):
+    if not os.path.isfile(catalog_path):
         catalog_path = os.path.join(project_root, "knowledge", "skills-catalog.json")
 
-    cache_dir = os.path.join(bmc_stuff_dir, "skills-cache")
     local_skills_dir = os.path.join(project_root, ".agents", "skills")
-    
     crew_dir = os.path.join(project_root, "crew")
-    if not os.path.exists(crew_dir):
+    if not os.path.isdir(crew_dir):
         crew_dir = os.path.join(bmc_stuff_dir, "crew")
-        
+
     return {
         "project_root": project_root,
         "bmc_stuff_dir": bmc_stuff_dir,
         "catalog_path": catalog_path,
-        "cache_dir": cache_dir,
         "local_skills_dir": local_skills_dir,
-        "crew_dir": crew_dir
+        "crew_dir": crew_dir,
     }
 
-def parse_yaml_frontmatter(file_path):
-    name = None
-    description = None
-    try:
-        with open(file_path, "r", encoding="utf-8") as f:
-            content = f.read()
-        if content.startswith("---"):
-            end_fm = content.find("---", 3)
-            if end_fm != -1:
-                fm_text = content[3:end_fm]
-                lines = fm_text.splitlines()
-                
-                fm_dict = {}
-                current_key = None
-                multiline_accumulator = []
-                is_multiline = False
-                
-                for line in lines:
-                    stripped = line.strip()
-                    if not stripped:
-                        continue
-                    
-                    if not line.startswith((" ", "\t")) and ":" in line:
-                        if is_multiline and current_key:
-                            fm_dict[current_key] = " ".join(multiline_accumulator).strip().strip('"').strip("'")
-                        parts = line.split(":", 1)
-                        key = parts[0].strip().lower()
-                        val = parts[1].strip()
-                        if val in (">", "|", ""):
-                            current_key = key
-                            is_multiline = True
-                            multiline_accumulator = []
-                        else:
-                            fm_dict[key] = val.strip('"').strip("'")
-                            current_key = None
-                            is_multiline = False
-                    elif is_multiline:
-                        multiline_accumulator.append(stripped)
-                
-                if is_multiline and current_key:
-                    fm_dict[current_key] = " ".join(multiline_accumulator).strip().strip('"').strip("'")
-                    
-                name = fm_dict.get("name")
-                description = fm_dict.get("description")
-    except Exception:
-        pass
-    return name, description
 
-def is_ignored_skill_item(name):
-    lower = name.lower()
+def load_catalog(catalog_path):
+    if not os.path.isfile(catalog_path):
+        print(f"Error: Catalog file not found at {catalog_path}")
+        sys.exit(1)
+
+    try:
+        with open(catalog_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception as e:
+        print(f"Error: Unable to parse catalog at {catalog_path}: {e}")
+        sys.exit(1)
+
+    if not isinstance(data, dict):
+        print(f"Error: Invalid catalog format in {catalog_path}.")
+        sys.exit(1)
+
+    if "repositories" in data and "skills" not in data:
+        print("Error: Legacy v1 skills-catalog.json detected ('repositories' schema). Upgrade to v2 schema ('version': 2, 'skills': [...]).")
+        sys.exit(1)
+
+    skills = data.get("skills")
+    if not isinstance(skills, list):
+        print(f"Error: Invalid v2 catalog in {catalog_path}: missing 'skills' list.")
+        sys.exit(1)
+
+    by_name = {}
+    for entry in skills:
+        if not isinstance(entry, dict) or "name" not in entry:
+            continue
+        by_name[entry["name"].strip().lower()] = entry
+    return skills, by_name
+
+
+def read_skill_metadata(skill_dir):
+    meta_path = os.path.join(skill_dir, ".bmc-skill.json")
+    if not os.path.isfile(meta_path):
+        return None
+    try:
+        with open(meta_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def write_skill_metadata(skill_dir, metadata):
+    meta_path = os.path.join(skill_dir, ".bmc-skill.json")
+    with open(meta_path, "w", encoding="utf-8") as f:
+        json.dump(metadata, f, indent=2)
+        f.write("\n")
+
+
+def get_crew_skill_names(paths):
+    names = set()
+    crew_dir = paths["crew_dir"]
+    if os.path.isdir(crew_dir):
+        for entry in os.listdir(crew_dir):
+            full = os.path.join(crew_dir, entry)
+            if os.path.isdir(full) and os.path.isfile(os.path.join(full, "SKILL.md")):
+                names.add(entry.lower())
+    return names
+
+
+def is_ignored_item(name):
+    if name in IGNORED_ITEMS:
+        return True
     if name.startswith("."):
-        return True
-    if "claude" in lower:
-        return True
-    if lower in ("readme.md", "readme.txt", "readme", "copilot-instructions.md", "package-lock.json", "yarn.lock", "pnpm-lock.yaml"):
         return True
     return False
 
+
 def copytree_ignore(dir_path, names):
-    return [name for name in names if is_ignored_skill_item(name)]
-def index_skills(paths, silent=False):
-    catalog_path = paths["catalog_path"]
-    cache_dir = paths["cache_dir"]
-    
-    if not os.path.exists(catalog_path):
-        print(f"Error: Catalog file not found at {catalog_path}")
-        sys.exit(1)
-        
-    with open(catalog_path, "r", encoding="utf-8") as f:
-        catalog = json.load(f)
-        
-    if os.path.exists(cache_dir):
-        shutil.rmtree(cache_dir)
-    os.makedirs(cache_dir, exist_ok=True)
-    
-    skills_index = []
-    
-    for repo in catalog.get("repositories", []):
-        name = repo.get("name")
-        url = repo.get("url")
-        selections = repo.get("selection", [])
-        
-        if not silent:
-            print(f"Cloning {name} from {url}...")
-            
-        with tempfile.TemporaryDirectory() as temp_dir:
-            try:
-                subprocess.run(
-                    ["git", "clone", "--depth", "1", url, temp_dir],
-                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-                )
-            except Exception as e:
-                print(f"Error cloning repository {name}: {e}")
+    return [name for name in names if is_ignored_item(name)]
+
+
+def safe_extract_tar(tar_path, dest_dir):
+    dest_real = os.path.realpath(dest_dir)
+    with tarfile.open(tar_path, "r:gz") as tf:
+        members = tf.getmembers()
+        for member in members:
+            if member.issym() or member.islnk():
+                raise ValueError(f"Unsafe link entry in tarball: {member.name}")
+            if os.path.isabs(member.name):
+                raise ValueError(f"Unsafe absolute path in tarball: {member.name}")
+            norm_parts = os.path.normpath(member.name).split(os.sep)
+            if ".." in norm_parts:
+                raise ValueError(f"Path traversal detected in tarball: {member.name}")
+            target_path = os.path.realpath(os.path.join(dest_real, member.name))
+            if target_path != dest_real and not target_path.startswith(dest_real + os.sep):
+                raise ValueError(f"Path escapes extraction directory: {member.name}")
+        tf.extractall(dest_real, members=members)
+
+
+def resolve_extracted_skill_dir(extract_dir, rel_path):
+    entries = [e for e in os.listdir(extract_dir) if not e.startswith(".")]
+    top_dir = extract_dir
+    if len(entries) == 1 and os.path.isdir(os.path.join(extract_dir, entries[0])):
+        top_dir = os.path.join(extract_dir, entries[0])
+
+    clean_rel = rel_path.strip().strip("/")
+    if clean_rel in ("", "."):
+        candidate = top_dir
+    else:
+        candidate = os.path.join(top_dir, clean_rel)
+
+    if not os.path.isdir(candidate):
+        raise FileNotFoundError(f"Skill path '{rel_path}' not found inside archive.")
+    if not os.path.isfile(os.path.join(candidate, "SKILL.md")):
+        raise FileNotFoundError(f"SKILL.md missing in '{rel_path}'.")
+    return candidate
+
+
+def install_dir_atomically(src_dir, dest_dir, metadata):
+    parent = os.path.dirname(dest_dir)
+    os.makedirs(parent, exist_ok=True)
+    stage_dir = tempfile.mkdtemp(prefix=".bmc-stage-", dir=parent)
+    try:
+        for item in os.listdir(src_dir):
+            if is_ignored_item(item):
                 continue
-                
-            for selection in selections:
-                sel_path = os.path.join(temp_dir, selection)
-                if not os.path.exists(sel_path):
-                    continue
-                
-                for root, dirs, files in os.walk(sel_path):
-                    dirs[:] = [d for d in dirs if not is_ignored_skill_item(d)]
-                    if "SKILL.md" in files:
-                        skill_file = os.path.join(root, "SKILL.md")
-                        skill_name, skill_desc = parse_yaml_frontmatter(skill_file)
-                        if not skill_name:
-                            skill_name = os.path.basename(root)
-                            
-                        dest_skill_dir = os.path.join(cache_dir, name, skill_name).replace(" ", "-")
-                        os.makedirs(dest_skill_dir, exist_ok=True)
-                        
-                        for item in os.listdir(root):
-                            if is_ignored_skill_item(item):
-                                continue
-                            s_item = os.path.join(root, item)
-                            d_item = os.path.join(dest_skill_dir, item)
-                            if os.path.isdir(s_item):
-                                shutil.copytree(s_item, d_item, dirs_exist_ok=True, ignore=copytree_ignore)
-                            else:
-                                shutil.copy2(s_item, d_item)
-                        skills_index.append({
-                            "name": skill_name,
-                            "description": skill_desc or "No description provided.",
-                            "repo_name": name,
-                            "repo_url": url.replace(".git", ""),
-                            "local_path": os.path.join(".bmc-stuff", "skills-cache", name, skill_name, "SKILL.md")
-                        })
-                        
-    index_dest = os.path.join(cache_dir, "skills-index.json")
-    with open(index_dest, "w", encoding="utf-8") as f:
-        json.dump(skills_index, f, indent=2)
-        
-    if not silent:
-        print(f"Skills index generated successfully at {index_dest} ({len(skills_index)} skills cached).")
-
-    return skills_index
-
-def update_local_skills(paths, skills_index, check_only=False, silent=False):
-    local_skills_dir = paths["local_skills_dir"]
-    cache_dir = paths["cache_dir"]
-    crew_dir = paths.get("crew_dir", "")
-    
-    if not os.path.exists(local_skills_dir):
-        return 0, 0
-
-    available_skills = {}
-    
-    # 1. Primary Crew Skills (if present)
-    if os.path.exists(crew_dir):
-        for item in os.listdir(crew_dir):
-            c_path = os.path.join(crew_dir, item)
-            if os.path.isdir(c_path) and os.path.exists(os.path.join(c_path, "SKILL.md")):
-                fm_name, _ = parse_yaml_frontmatter(os.path.join(c_path, "SKILL.md"))
-                key_folder = item.lower()
-                available_skills[key_folder] = (c_path, "primary crew skills")
-                if fm_name:
-                    available_skills[fm_name.lower()] = (c_path, "primary crew skills")
-
-    # 2. Indexed Cached Skills (from skills-index.json)
-    for entry in skills_index:
-        s_name = entry.get("name")
-        repo_name = entry.get("repo_name")
-        if not s_name or not repo_name:
-            continue
-        c_path = os.path.join(cache_dir, repo_name, s_name)
-        if os.path.exists(c_path):
-            key_name = s_name.lower()
-            available_skills[key_name] = (c_path, f"cache ({repo_name})")
-
-    updated_count = 0
-    total_local = 0
-
-    for item in os.listdir(local_skills_dir):
-        target_skill_dir = os.path.join(local_skills_dir, item)
-        if not os.path.isdir(target_skill_dir):
-            continue
-            
-        total_local += 1
-        skill_file = os.path.join(target_skill_dir, "SKILL.md")
-        fm_name = None
-        if os.path.exists(skill_file):
-            fm_name, _ = parse_yaml_frontmatter(skill_file)
-            
-        match_key = None
-        if item.lower() in available_skills:
-            match_key = item.lower()
-        elif fm_name and fm_name.lower() in available_skills:
-            match_key = fm_name.lower()
-            
-        if match_key:
-            source_path, source_label = available_skills[match_key]
-            
-            if os.path.abspath(source_path) == os.path.abspath(target_skill_dir):
-                continue
-
-            if check_only:
-                if not silent:
-                    print(f"[CHECK] Local skill '.agents/skills/{item}' matches fresh version in {source_label}.")
-                updated_count += 1
+            s_item = os.path.join(src_dir, item)
+            d_item = os.path.join(stage_dir, item)
+            if os.path.isdir(s_item):
+                shutil.copytree(s_item, d_item, ignore=copytree_ignore)
             else:
+                shutil.copy2(s_item, d_item)
+
+        write_skill_metadata(stage_dir, metadata)
+
+        backup_dir = None
+        if os.path.exists(dest_dir):
+            backup_dir = tempfile.mkdtemp(prefix=".bmc-backup-", dir=parent)
+            os.rmdir(backup_dir)
+            os.replace(dest_dir, backup_dir)
+
+        try:
+            os.replace(stage_dir, dest_dir)
+        except Exception:
+            if backup_dir and os.path.exists(backup_dir) and not os.path.exists(dest_dir):
+                os.replace(backup_dir, dest_dir)
+            raise
+        else:
+            if backup_dir and os.path.exists(backup_dir):
+                shutil.rmtree(backup_dir, ignore_errors=True)
+    except Exception:
+        if os.path.exists(stage_dir):
+            shutil.rmtree(stage_dir, ignore_errors=True)
+        raise
+
+
+def is_ssl_error(exc):
+    if isinstance(exc, ssl.SSLError):
+        return True
+    reason = getattr(exc, "reason", None)
+    if isinstance(reason, ssl.SSLError):
+        return True
+    return "CERTIFICATE_VERIFY_FAILED" in str(exc)
+
+
+def download_archive(url, dest_path):
+    try:
+        urllib.request.urlretrieve(url, dest_path)
+    except (urllib.error.URLError, ssl.SSLError) as exc:
+        if is_ssl_error(exc) and url.startswith("https://"):
+            subprocess.run(
+                ["curl", "-fsSL", "--max-time", "60", "-o", dest_path, url],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            return
+        raise
+
+
+def download_and_install_skill(paths, entry, force=False):
+    name = entry["name"].strip()
+    repo = entry.get("repo", "").strip()
+    rel_path = entry.get("path", ".").strip()
+    sha = entry.get("commit", "").strip()
+
+    if not repo or not SHA_RE.match(sha):
+        raise ValueError(f"Catalog entry '{name}' must have valid 'repo' and 40-char hex 'commit' SHA.")
+
+    crew_names = get_crew_skill_names(paths)
+    dest_dir = os.path.join(paths["local_skills_dir"], name)
+
+    if name.lower() in crew_names:
+        raise PermissionError(f"Refusing to overwrite Primary Crew Skill '{name}'.")
+
+    if os.path.exists(dest_dir):
+        meta = read_skill_metadata(dest_dir)
+        if meta and meta.get("managed_by") == "bmc" and meta.get("kind") == "crew":
+            raise PermissionError(f"Refusing to overwrite Primary Crew Skill '{name}'.")
+        if (not meta or meta.get("managed_by") != "bmc") and not force:
+            raise PermissionError(f"Skill '{name}' exists and is not managed by BMC. Use --force to overwrite.")
+
+    template = os.environ.get("BMC_SKILLS_ARCHIVE_URL_TEMPLATE", DEFAULT_ARCHIVE_URL_TEMPLATE)
+    url = template.format(repo=repo, sha=sha, name=name)
+
+    with tempfile.TemporaryDirectory(prefix="bmc-dl-") as tmp_dir:
+        tar_path = os.path.join(tmp_dir, "archive.tar.gz")
+        extract_dir = os.path.join(tmp_dir, "extract")
+        os.makedirs(extract_dir, exist_ok=True)
+
+        download_archive(url, tar_path)
+        safe_extract_tar(tar_path, extract_dir)
+        skill_src = resolve_extracted_skill_dir(extract_dir, rel_path)
+
+        metadata = {
+            "name": name,
+            "managed_by": "bmc",
+            "kind": "catalog",
+            "repo": repo,
+            "path": rel_path,
+            "sha": sha,
+        }
+        install_dir_atomically(skill_src, dest_dir, metadata)
+
+    return dest_dir
+
+
+def cmd_list(paths, as_json=False):
+    skills, _ = load_catalog(paths["catalog_path"])
+    local_dir = paths["local_skills_dir"]
+
+    rows = []
+    for entry in skills:
+        name = entry["name"]
+        dest_dir = os.path.join(local_dir, name)
+        installed = os.path.isdir(dest_dir)
+        meta = read_skill_metadata(dest_dir) if installed else None
+        status = "not-installed"
+        if installed:
+            if meta and meta.get("managed_by") == "bmc":
+                status = "installed" if meta.get("sha") == entry.get("commit") else "update-available"
+            else:
+                status = "unmanaged"
+        rows.append({
+            "name": name,
+            "repo": entry.get("repo", ""),
+            "commit": entry.get("commit", ""),
+            "when_to_use": entry.get("when_to_use", entry.get("description", "")),
+            "status": status,
+        })
+
+    if as_json:
+        print(json.dumps(rows, indent=2))
+        return
+
+    if not rows:
+        print("Catalog is empty.")
+        return
+
+    for row in rows:
+        print(f"- {row['name']} [{row['status']}] ({row['repo']}@{row['commit'][:7]})")
+        if row["when_to_use"]:
+            print(f"  {row['when_to_use']}")
+
+
+def cmd_install(paths, skill_names, force=False):
+    _, by_name = load_catalog(paths["catalog_path"])
+    os.makedirs(paths["local_skills_dir"], exist_ok=True)
+
+    missing = [s for s in skill_names if s.strip().lower() not in by_name]
+    if missing:
+        print(f"Error: Skill(s) not found in catalog: {', '.join(missing)}")
+        sys.exit(1)
+
+    for raw_name in skill_names:
+        entry = by_name[raw_name.strip().lower()]
+        try:
+            dest = download_and_install_skill(paths, entry, force=force)
+            print(f"[INSTALL] Installed '{entry['name']}' ({entry['commit'][:7]}) -> {dest}")
+        except Exception as e:
+            print(f"Error installing '{entry['name']}': {e}")
+            sys.exit(1)
+
+
+def cmd_check(paths):
+    _, by_name = load_catalog(paths["catalog_path"])
+    local_dir = paths["local_skills_dir"]
+
+    if not os.path.isdir(local_dir):
+        print("No local .agents/skills directory found. 0 updates available.")
+        return
+
+    updates = 0
+    checked = 0
+    for item in sorted(os.listdir(local_dir)):
+        skill_dir = os.path.join(local_dir, item)
+        if not os.path.isdir(skill_dir):
+            continue
+        meta = read_skill_metadata(skill_dir)
+        if not meta or meta.get("managed_by") != "bmc" or meta.get("kind") != "catalog":
+            continue
+        checked += 1
+        entry = by_name.get(item.lower()) or by_name.get(str(meta.get("name", "")).lower())
+        if not entry:
+            print(f"[CHECK] '{item}': not in catalog (managed_by=bmc)")
+            continue
+        if meta.get("sha") == entry.get("commit"):
+            print(f"[CHECK] '{item}': up-to-date ({meta.get('sha', '')[:7]})")
+        else:
+            updates += 1
+            print(f"[CHECK] '{item}': update-available ({meta.get('sha', '')[:7]} -> {entry.get('commit', '')[:7]})")
+
+    print(f"Check complete: {updates}/{checked} BMC-managed catalog skill(s) have updates available.")
+
+
+def cmd_sync(paths):
+    _, by_name = load_catalog(paths["catalog_path"])
+    local_dir = paths["local_skills_dir"]
+    if not os.path.isdir(local_dir):
+        print("No local .agents/skills directory found. Nothing to sync.")
+        return
+
+    updated = 0
+    crew_dir = paths["crew_dir"]
+    for item in sorted(os.listdir(local_dir)):
+        skill_dir = os.path.join(local_dir, item)
+        if not os.path.isdir(skill_dir):
+            continue
+        meta = read_skill_metadata(skill_dir)
+        if not meta or meta.get("managed_by") != "bmc":
+            continue
+
+        if meta.get("kind") == "crew" and os.path.isdir(crew_dir):
+            src_crew = os.path.join(crew_dir, item)
+            if os.path.isdir(src_crew) and os.path.abspath(src_crew) != os.path.abspath(skill_dir):
+                install_dir_atomically(src_crew, skill_dir, meta)
+                print(f"[SYNC] Synced crew skill '{item}' from {src_crew}")
+                updated += 1
+        elif meta.get("kind") == "catalog":
+            entry = by_name.get(item.lower()) or by_name.get(str(meta.get("name", "")).lower())
+            if entry and meta.get("sha") != entry.get("commit"):
                 try:
-                    for existing_item in os.listdir(target_skill_dir):
-                        if is_ignored_skill_item(existing_item):
-                            ign_path = os.path.join(target_skill_dir, existing_item)
-                            if os.path.isdir(ign_path):
-                                shutil.rmtree(ign_path)
-                            else:
-                                os.remove(ign_path)
-
-                    for s_item in os.listdir(source_path):
-                        if is_ignored_skill_item(s_item):
-                            continue
-                        s_sub = os.path.join(source_path, s_item)
-                        d_sub = os.path.join(target_skill_dir, s_item)
-                        if os.path.isdir(s_sub):
-                            shutil.copytree(s_sub, d_sub, dirs_exist_ok=True, ignore=copytree_ignore)
-                        else:
-                            shutil.copy2(s_sub, d_sub)
-                    updated_count += 1
-                    if not silent:
-                        print(f"[UPDATE] Updated local skill '.agents/skills/{item}' from {source_label}.")
+                    download_and_install_skill(paths, entry, force=False)
+                    print(f"[SYNC] Updated catalog skill '{item}' -> {entry['commit'][:7]}")
+                    updated += 1
                 except Exception as e:
-                    if not silent:
-                        print(f"Failed to update local skill '{item}': {e}")
+                    print(f"Error syncing '{item}': {e}")
+                    sys.exit(1)
 
-    return updated_count, total_local
+    print(f"Sync complete: {updated} skill(s) updated.")
+
 
 def main():
-    parser = argparse.ArgumentParser(description="Baremetal-Crew Skills Indexer & Updater")
-    parser.add_argument("-t", "--target", help="Target project directory path")
-    parser.add_argument("-s", "--silent", action="store_true", help="Run silently without verbose logs")
-    parser.add_argument("-c", "--check", action="store_true", help="Check local .agents/skills without overwriting")
-    parser.add_argument("-u", "--update-local", dest="update_local", action="store_true", default=True, help="Update local .agents/skills matching fresh indexed skills (default: enabled)")
-    parser.add_argument("--no-update-local", dest="update_local", action="store_false", help="Do not update local .agents/skills")
+    parser = argparse.ArgumentParser(
+        prog="bmc-index-skills",
+        description="Baremetal-Crew On-Demand SHA-Pinned Skills Manager",
+    )
+    sub = parser.add_subparsers(dest="command")
 
-    args, unknown = parser.parse_known_args()
-    
-    # Backward compatibility with positional --silent or positional target
-    if "--silent" in sys.argv:
-        args.silent = True
+    p_list = sub.add_parser("list", help="List available catalog skills offline")
+    p_list.add_argument("-t", "--target", help="Target project directory")
+    p_list.add_argument("--json", action="store_true", help="Output JSON")
 
-    paths = resolve_paths(target_dir=args.target)
-    
-    try:
-        skills_index = index_skills(paths, silent=args.silent)
-        if args.check:
-            updated, total = update_local_skills(paths, skills_index, check_only=True, silent=args.silent)
-            if not args.silent:
-                print(f"Check complete: {updated}/{total} local skills have fresh updates available.")
-        elif args.update_local:
-            updated, total = update_local_skills(paths, skills_index, check_only=False, silent=args.silent)
-            if not args.silent and total > 0:
-                print(f"Local skills update complete: {updated}/{total} matching skills updated in .agents/skills/.")
-    except Exception as e:
-        print(f"Failed to index/update skills: {e}")
+    p_install = sub.add_parser("install", help="Install specific catalog skills at pinned SHA")
+    p_install.add_argument("skills", nargs="+", help="Skill name(s) from catalog")
+    p_install.add_argument("-t", "--target", help="Target project directory")
+    p_install.add_argument("-f", "--force", action="store_true", help="Overwrite unmanaged local skill")
+
+    p_check = sub.add_parser("check", help="Read-only check for catalog updates")
+    p_check.add_argument("-t", "--target", help="Target project directory")
+
+    p_sync = sub.add_parser("sync", help="Update already-installed BMC-managed skills")
+    p_sync.add_argument("-t", "--target", help="Target project directory")
+
+    args = parser.parse_args()
+    if not args.command:
+        parser.print_help()
         sys.exit(1)
+
+    paths = resolve_paths(target_dir=getattr(args, "target", None))
+
+    if args.command == "list":
+        cmd_list(paths, as_json=args.json)
+    elif args.command == "install":
+        cmd_install(paths, args.skills, force=args.force)
+    elif args.command == "check":
+        cmd_check(paths)
+    elif args.command == "sync":
+        cmd_sync(paths)
+
 
 if __name__ == "__main__":
     main()

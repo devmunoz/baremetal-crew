@@ -1,161 +1,157 @@
 # Baremetal-Crew (BMC)
 
-A rigid, minimalist, and highly structured human/agent development framework for local, monolithic software projects.
+A minimal, slice-based human/agent software delivery framework for local, monolithic projects.
 
 ---
 
-## 📖 What is Baremetal-Crew?
-Baremetal-Crew enforces a linear, watertight workflow between a Human (**CBO**, Chief Baremetal Officer) and a Crew of specialized AI agents:
-1.  **Product Owner (PO):** Interrogates the CBO to freeze functional scope (`SXX-SCOPE.md`).
-2.  **Software Architect (SA):** Breaks down the scope into technical designs and atomic tasks (`SXX-BLUEPRINT.md`).
-3.  **Fullstack Dev:** Implements code and unit tests blindly task-by-task.
-4.  **QA Engineer:** Automates integration/E2E tests to verify implementation.
-5.  **Tech Guru:** Evaluates technical needs and indexes/recommends external skills catalog.
+## Overview
 
-For detailed information on the philosophy, roles, and the 4 inviolable phases, read the [Baremetal-Crew Manifesto](knowledge/MANIFESTO.md).
+Baremetal-Crew enforces a linear, gated workflow between a human (**CBO**, Chief Baremetal Officer) and four specialized AI crew skills:
 
-### 🔄 Slice Execution Lifecycle
+1. **Product Owner (`product-owner`):** Interrogates the CBO to freeze functional scope (`SXX-SCOPE.md`).
+2. **Software Architect (`software-architect`):** Breaks down signed scope into an immutable blueprint (`SXX-BLUEPRINT.md`), orchestrates sequential execution, and delivers Phase 4 validation (`SXX-DEMO.md`).
+3. **Fullstack Developer (`fullstack-developer`):** Implements one task at a time with unit/integration tests.
+4. **QA Engineer (`qa-engineer`):** Verifies `Ready for QA` tasks with automated integration/E2E tests.
 
-Every development cycle operates as an isolated slice (`SXX`, e.g., `S01`, `S02`) that progresses sequentially through 4 phases:
+For full governance, role boundaries, and precedence rules, see [knowledge/MANIFESTO.md](knowledge/MANIFESTO.md).
+
+### Slice Execution Lifecycle
+
 ```mermaid
 sequenceDiagram
     autonumber
-    actor CBO as 👤 CBO (Human)
-    participant PO as 🎯 Product Owner
-    participant TG as 🧙 Tech Guru
-    participant SA as 📐 Software Architect
-    participant Dev as 💻 Fullstack Dev
-    participant QA as 🧪 QA Engineer
+    actor CBO as CBO (Human)
+    participant PO as Product Owner
+    participant SA as Software Architect
+    participant Dev as Fullstack Dev
+    participant QA as QA Engineer
 
-    Note over CBO,PO: Phase 1: The Grill
-    CBO->>PO: 1. Feature Idea & Edge Cases
-    PO->>CBO: 2. SXX-SCOPE.md
-    CBO->>PO: 3. Sign-off (bmc-log cbo-sign SXX)
+    Note over CBO,PO: Phase 1 - The Grill
+    CBO->>PO: Feature request
+    PO->>CBO: SXX-SCOPE.md (Draft)
+    CBO->>PO: Approve (bmc-log cbo-sign SXX)
 
-    Note over PO,SA: Phase 2: The Breakdown
-    PO->>SA: 4. Signed Scope Hand-off
-    opt Skills Advisory
-        SA->>TG: Consult Catalog
-        TG-->>SA: SXX-SKILLS-RECOMMENDED.md
-    end
-    SA->>CBO: 5. SXX-BLUEPRINT.md
-    CBO->>SA: 6. Approval Gate (bmc-log cbo-sign SXX)
+    Note over PO,SA: Phase 2 - The Breakdown
+    PO->>SA: Signed scope handoff
+    SA->>CBO: SXX-BLUEPRINT.md + Recommended Skills
+    CBO->>SA: Approve (bmc-log cbo-sign SXX)
 
-    Note over SA,QA: Phase 3: Blind Execution
-    SA->>Dev: 7. Orchestrate Atomic Task
-    loop Ping-Pong (max 3 attempts)
-        Dev->>QA: Ready for QA (Code + Unit Tests)
+    Note over SA,QA: Phase 3 - Sequential Execution
+    loop Each Task (SXX-01..N)
+        SA->>Dev: Assign task
+        Dev->>QA: Ready for QA (code + unit tests)
         alt Tests Pass
-            QA-->>Dev: QA Passed
+            QA-->>SA: QA Passed
         else Tests Fail
-            QA-->>Dev: Pending Correction (Bug Report)
+            QA->>SA: bmc-log reject (auto-blocks at max_ping_pong)
         end
     end
-    QA->>SA: 8. All Tasks QA Passed
 
-    Note over CBO,SA: Phase 4: Validation
-    SA->>SA: Update Living Docs (ARCHITECTURE.md, DESIGN.md)
-    SA->>CBO: 9. SXX-DEMO.md
+    Note over CBO,SA: Phase 4 - Validation
+    SA->>SA: Update root docs (slice-agnostic)
+    SA->>CBO: SXX-DEMO.md (+ PR if feature branch)
     alt CBO Green Light
-        CBO->>SA: Validated & Completed (Archived)
-    else CBO Rejection
-        CBO->>SA: Bug Fixes Needed (Revert to Phase 3)
+        CBO->>SA: bmc-log cbo-sign SXX (Completed -> work/completed/)
+    else Validation Bug
+        SA->>CBO: SXX-FIX-01.md (Draft)
+        CBO->>SA: Approve (bmc-log revert SXX -> Phase 3)
     end
-```
-
-```text
-│ I. Phase 1: The Grill (Product Owner & CBO)
-│   ├─ Interrogate CBO on requirements, constraints, and edge cases
-│   ├─ Draft functional scope (.bmc-stuff/work/SXX-SCOPE.md)
-│   └─ Await CBO review and sign-off on SXX-SCOPE.md
-│ II. Phase 2: The Breakdown (Software Architect)
-│   ├─ Draft technical blueprint (.bmc-stuff/work/SXX-BLUEPRINT.md) and atomic tasks
-│   ├─ (Optional) Run Tech Guru audit & recommend skills (.bmc-stuff/work/SXX-SKILLS-RECOMMENDED.md)
-│   └─ Await CBO review and sign-off on SXX-BLUEPRINT.md
-│ III. Phase 3: Blind Execution (Dev & QA Subagents)
-│   ├─ Implement tasks and unit tests blindly (Fullstack Dev)
-│   ├─ Automate integration/E2E tests and enforce ping-pong limit (QA Engineer)
-│   └─ Verify all tasks reach "QA Passed"
-│ IV. Phase 4: Validation (Software Architect & CBO)
-│   ├─ Update root living documentation (ARCHITECTURE.md, DESIGN.md, README.md)
-│   ├─ Generate manual verification guide (.bmc-stuff/work/SXX-DEMO.md)
-│   └─ Await CBO validation sign-off (Green Light -> Completed / Abort)
 ```
 
 ---
 
-## 🚀 Installation & Setup
+## Installation & Setup
 
-You can install Baremetal-Crew in a target project directory using either of the following options:
-
-### Option 1: Local Clone Installation
-Use this option if you have already cloned the `baremetal-crew` repository locally. Run the installer script and pass the target project directory:
-
+### Option 1: Local Clone
 ```bash
-./install.sh /path/to/target/project -y -i
+./install.sh /path/to/target/project -y
 ```
 
-### Installer Flags & Options
+### Option 2: Standalone Remote Install
+```bash
+curl -L "https://raw.githubusercontent.com/devmunoz/baremetal-crew/master/install.sh" | bash -s -- /path/to/target/project -y
+```
 
-The `install.sh` script supports the following command-line flags:
+### Installer Flags
 
 | Flag | Short | Description |
 | :--- | :--- | :--- |
-| `-i`, `--index-skills` | `-i` | Automatically clone, index pre-approved technical skills libraries, and update matching skills in `.agents/skills/` during install. |
-| `-y`, `--yes` | `-y` | Non-interactive mode (automatically confirms installation prompts). |
-| `-h`, `--help` | `-h` | Display the installer help message and options. |
+| `--help` | `-h` | Show help message and exit. |
+| `--yes` | `-y` | Non-interactive mode (skips all confirmation prompts). |
+| `--runtime <docker\|local>` | — | Set target runtime environment (default: `docker`). |
+| `--worktrees` / `--no-worktrees` | — | Enable or disable `.bmc-stuff/worktrees/SXX` isolation (default: `false`). |
+| `--max-ping-pong <N>` | — | Set max QA rejections before auto-blocking a task (default: `3`). |
+| `--communication <direct\|ste100\|caveman>` | — | Set communication mode (default: `direct`). |
+| `--pr-demo-mode <embed\|reference\|minimal>` | — | Set DEMO placement in Pull Requests (default: `embed`). |
+| `--index-skills` *(deprecated)* | `-i` | Prints a v2 deprecation note (bulk cloning removed; use `bmc-index-skills install`). |
+
 ---
 
-### Option 2: One-Command Remote Installation (Standalone)
-Use this option to install the framework directly from GitHub without cloning the repo. The installer will automatically download and unpack the latest release package.
+## CLI Utilities (`.bmc-stuff/bin/`)
 
-Navigate to your target project folder and run:
+### 1. State Machine & Database (`.bmc-stuff/bin/bmc-log`)
+* `next-slice`: Calculate the next unused `SXX` ID across `work/`, `work/completed/`, `work/aborted/`, and `crew.db`.
+* `cbo-sign <SXX> [details]`: Sign `SCOPE.md` (Phase 1→2), `BLUEPRINT.md` (Phase 2→3, checks dependencies), or `DEMO.md` (Phase 4→`Completed`).
+* `revert <SXX> [details]`: Reopen Phase 3 from Phase 4 using a `Draft` `SXX-FIX-NN.md` containing `SXX-F<N>` tasks.
+* `abort <SXX> <reason>`: Abort an active slice from any phase and archive artifacts to `work/aborted/`.
+* `transition <SXX> <from> <to> <details>`: Enforce validated phase transitions (requires all tasks `QA Passed` and `SXX-DEMO.md` to enter Phase 4).
+* `task <SXX> <TASK-ID> <status>`: Record task progress (`Pending`, `In Development`, `Ready for QA`, `Pending Correction`, `QA Passed`, `Blocked`).
+* `reject <SXX> <TASK-ID> <reason>`: Increment ping-pong counter and auto-block at `max_ping_pong`.
+* `event <SXX> <role> <type> <message>`: Log an audit event.
+* `active` / `status [SXX]` / `show-slice <SXX>` / `check-dependency <SXX>` / `audit [limit]`: Query active slices, slice details, dependency completion, and invalid CLI invocations.
 
-```bash
-curl -L "https://raw.githubusercontent.com/devmunoz/baremetal-crew/master/install.sh" | bash
-```
+### 2. Configuration (`.bmc-stuff/bin/bmc-config`)
+* `show`: Print `.bmc-stuff/config.json`.
+* `get <key>` / `set <key> <value>`: Read or update `version`, `runtime`, `worktrees`, `max_ping_pong`, `communication_mode`, or `pr_demo_mode`.
+* `init [flags]`: Initialize or update configuration.
 
-*Note: To specify the target directory explicitly, pass it as a parameter using the `bash -s` syntax:*
+### 3. On-Demand Skills (`.bmc-stuff/bin/bmc-index-skills`)
+* `list [--target <dir>] [--json]`: List the 15 curated SHA-pinned skills in [knowledge/skills-catalog.json](knowledge/skills-catalog.json) offline.
+* `install <skill...> [--target <dir>] [--force]`: Download and install specific skills at their pinned commit SHA.
+* `check [--target <dir>]`: Read-only check comparing installed `.bmc-skill.json` SHAs against the catalog.
+* `sync [--target <dir>]`: Update already-installed BMC-managed skills to catalog SHAs.
 
-```bash
-curl -L "https://raw.githubusercontent.com/devmunoz/baremetal-crew/master/install.sh" | bash -s -- /path/to/target/project
-```
 ---
----
 
-## 🛠️ Helper Utilities & Skills Management
+## Migration Guide (v1.x -> v2.0.0)
 
-Baremetal-Crew provides centralized CLI utilities under `.bmc-stuff/bin/`:
+### 1. Run the Upgrade
+Run either command against your existing v1.x project (preserves `.bmc-stuff/work/`, `.bmc-stuff/crew.db`, and user settings in `.bmc-stuff/config.json`):
 
-*   **`.bmc-stuff/bin/bmc-log`**: Manages execution state, phase transitions, task logs, and command error audits in `.bmc-stuff/crew.db`.
-*   **`.bmc-stuff/bin/bmc-index-skills`**: Clones and indexes pre-approved skills repositories into `.bmc-stuff/skills-cache/` and synchronizes matching skills under `.agents/skills/`.
-
-### Skills Indexer & Updater CLI Options (`bmc-index-skills`)
-
-| Flag / Option | Description |
-| :--- | :--- |
-| `-t`, `--target <path>` | Specify target project directory path (defaults to working directory). |
-| `-c`, `--check` | Check local `.agents/skills/` for available updates without overwriting files. |
-| `-u`, `--update-local` | Automatically update local `.agents/skills/` from primary crew skills and cache (default: enabled). |
-| `--no-update-local` | Skip updating local `.agents/skills/`. |
-| `-s`, `--silent` | Run silently without verbose terminal logs. |
-
-Example usage:
 ```bash
-# Index skills catalog and update matching .agents/skills in target project
-.bmc-stuff/bin/bmc-index-skills --target /path/to/project
+# Local clone
+./install.sh /path/to/project -y
 
-# Check for local skill updates without overwriting
-.bmc-stuff/bin/bmc-index-skills --check
+# Or standalone remote upgrade inside the target project root
+curl -L "https://raw.githubusercontent.com/devmunoz/baremetal-crew/master/install.sh" | bash -s -- . -y
 ```
 
-## 🌟 Credits & Skill Sources
+Ensure your `.gitignore` covers BMC runtime files (the installer warns if any are missing):
+```gitignore
+.bmc-stuff/crew.db*
+.bmc-stuff/worktrees/
+.bmc-stuff/skills-cache/
+```
 
-The primary crew skills and advisory skills indexing catalogs are inspired by and sourced from the following repositories:
-*   [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) – General software engineering agent skills.
-*   [mattpocock/skills](https://github.com/mattpocock/skills) – Engineering triage, domain modeling, and testing skills.
-*   [obra/superpowers](https://github.com/obra/superpowers) – Adversarial and verification skills.
-*   [JuliusBrussee/caveman](https://github.com/JuliusBrussee/caveman) – Ultra-compressed token communication mode.
-*   [danyuchn/asd-ste100-skill](https://github.com/danyuchn/asd-ste100-skill) – Simplified Technical English (ASD-STE100) communication standard.
-*   [vercel-labs/agent-skills](https://github.com/vercel-labs/agent-skills) – Web design guidelines, React best practices, and component patterns.
-*   [GoogleChrome/modern-web-guidance](https://github.com/GoogleChrome/modern-web-guidance) – Modern web platform best practices, native APIs, and browser compatibility guidance.
+### 2. What Migrates Automatically
+* **Consolidated Governance:** `guardrails.md`, `principles.md`, and `tech.md` are merged into [knowledge/MANIFESTO.md](knowledge/MANIFESTO.md) and removed during upgrade.
+* **Removed `tech-guru` Role:** `.agents/skills/tech-guru/` (when BMC-managed) is removed; the SA consults `skills-catalog.json` offline in Phase 2. Custom user skills are preserved.
+* **No Root Symlinks:** Legacy `bmc-log` and `bmc-config` symlinks in the project root are removed cleanly; invoke `.bmc-stuff/bin/bmc-log` and `.bmc-stuff/bin/bmc-config` directly.
+* **SQLite & Config Cleanup:** `bmc-log` migrates v1.x `tasks` tables automatically, and `bmc-config` strips retired keys (`tg_auto_check_blueprint`).
+
+### 3. Breaking Changes & Optional Cleanup
+* **Deprecated `-i` / `--index-skills`:** Emits a soft `[NOTE]` instead of cloning all upstream repos. Remove legacy v1 cache if no longer needed (`rm -rf .bmc-stuff/skills-cache`), and adopt any previously installed external skills into v2 SHA-pinned management with `.bmc-stuff/bin/bmc-index-skills install <skill> --force`.
+* **Stricter `bmc-log` CLI:** `bmc-log task` no longer accepts a manual 4th `ping_pong_count` argument (use `bmc-log reject <SXX> <TASK-ID> "<reason>"`), and `bmc-log cbo-sign` no longer skips `Phase 4: Validation` from `Phase 3: Execution`.
+* **Target `AGENTS.md`:** Review your project's `AGENTS.md` and remove any manual references to retired files (`guardrails.md`, `principles.md`, `tech.md`).
+
+---
+
+## Credits & Curated Skill Sources
+
+* [obra/superpowers](https://github.com/obra/superpowers) (`test-driven-development`, `systematic-debugging`)
+* [JuliusBrussee/caveman](https://github.com/JuliusBrussee/caveman) (`safe-refactor`, `caveman`)
+* [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) (`api-and-interface-design`, `security-and-hardening`, `performance-optimization`, `accessibility-engineering`)
+* [mattpocock/skills](https://github.com/mattpocock/skills) (`domain-modeling`, `setup-pre-commit`)
+* [anthropics/skills](https://github.com/anthropics/skills) (`frontend-design`, `webapp-testing`, `mcp-builder`)
+* [vercel-labs/agent-skills](https://github.com/vercel-labs/agent-skills) (`vercel-react-best-practices`)
+* [danyuchn/asd-ste100-skill](https://github.com/danyuchn/asd-ste100-skill) (`asd-ste100`)

@@ -1,63 +1,125 @@
 {
-  "repositories": [
+  "version": 2,
+  "skills": [
     {
-      "name": "addyosmani-agent-skills",
-      "url": "https://github.com/addyosmani/agent-skills.git",
-      "selection": [
-        "skills"
-      ]
+      "name": "test-driven-development",
+      "description": "Red-green-refactor workflow for implementing features and bugfixes test-first.",
+      "when_to_use": "Use when a task implements business logic or algorithms that benefit from writing tests before code.",
+      "repo": "obra/superpowers",
+      "path": "skills/test-driven-development",
+      "commit": "22f0b463e7a5e579904dd6211a520321035526f7"
     },
     {
-      "name": "mattpocock-skills",
-      "url": "https://github.com/mattpocock/skills.git",
-      "selection": [
-        "skills/engineering",
-        "skills/productivity",
-        "skills/misc/setup-pre-commit"
-      ]
+      "name": "systematic-debugging",
+      "description": "Root-cause debugging workflow before proposing fixes for failures or regressions.",
+      "when_to_use": "Use when Dev or QA faces intermittent failures, regressions, or Pending Correction / FIX tasks.",
+      "repo": "obra/superpowers",
+      "path": "skills/systematic-debugging",
+      "commit": "22f0b463e7a5e579904dd6211a520321035526f7"
     },
     {
-      "name": "obra-superpowers",
-      "url": "https://github.com/obra/superpowers.git",
-      "selection": [
-        "skills"
-      ]
+      "name": "safe-refactor",
+      "description": "Incremental restructuring while preserving existing external behavior.",
+      "when_to_use": "Use when a slice restructures existing modules and must preserve current behavior step by step.",
+      "repo": "JuliusBrussee/caveman",
+      "path": "skills/safe-refactor",
+      "commit": "c1b12c1771c2314a7f2ea0ec7d503f50e323f6c4"
     },
     {
-      "name": "JuliusBrussee-caveman",
-      "url": "https://github.com/JuliusBrussee/caveman.git",
-      "selection": [
-        "skills/caveman",
-        "skills/investigate-first",
-        "skills/lean-build",
-        "skills/surgical-patch",
-        "skills/verify-and-stop",
-        "skills/safe-refactor"
-      ]
+      "name": "api-and-interface-design",
+      "description": "Guidelines for stable APIs, module boundaries, error contracts, and versioning.",
+      "when_to_use": "Use when designing or changing HTTP endpoints, CLI contracts, or public module interfaces.",
+      "repo": "addyosmani/agent-skills",
+      "path": "skills/api-and-interface-design",
+      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488"
     },
     {
-      "name": "danyuchn-asd-ste100-skill",
-      "url": "https://github.com/danyuchn/asd-ste100-skill.git",
-      "selection": [
-        "."
-      ]
+      "name": "domain-modeling",
+      "description": "Domain modeling techniques to encode invariants and make invalid states unrepresentable.",
+      "when_to_use": "Use when a slice introduces complex business rules, state transitions, or core domain entities.",
+      "repo": "mattpocock/skills",
+      "path": "skills/engineering/domain-modeling",
+      "commit": "f72828b1963140a33111a18bb3c4c64ebac305bc"
     },
     {
-      "name": "vercel-labs-agent-skills",
-      "url": "https://github.com/vercel-labs/agent-skills.git",
-      "selection": [
-        "skills/web-design-guidelines",
-        "skills/react-best-practices",
-        "skills/composition-patterns",
-        "skills/react-view-transitions"
-      ]
+      "name": "security-and-hardening",
+      "description": "Input validation, injection prevention, auth checks, and code-level hardening.",
+      "when_to_use": "Use when a slice handles authentication, untrusted user input, file uploads, or sensitive data.",
+      "repo": "addyosmani/agent-skills",
+      "path": "skills/security-and-hardening",
+      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488"
     },
     {
-      "name": "googlechrome-modern-web-guidance",
-      "url": "https://github.com/GoogleChrome/modern-web-guidance.git",
-      "selection": [
-        "skills/modern-web-guidance"
-      ]
+      "name": "performance-optimization",
+      "description": "Measure-first optimization across backend queries, APIs, and frontend rendering.",
+      "when_to_use": "Use when a slice has explicit latency targets, heavy queries, or measurable bottlenecks.",
+      "repo": "addyosmani/agent-skills",
+      "path": "skills/performance-optimization",
+      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488"
+    },
+    {
+      "name": "frontend-design",
+      "description": "Intentional visual hierarchy, typography, and layout craft for web interfaces.",
+      "when_to_use": "Use when a slice creates new user-facing web screens or redesigns visual UI.",
+      "repo": "anthropics/skills",
+      "path": "skills/frontend-design",
+      "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0"
+    },
+    {
+      "name": "vercel-react-best-practices",
+      "description": "React and Next.js rendering, bundle, and data-fetching performance rules.",
+      "when_to_use": "Use when the project uses React or Next.js and a slice adds views, state, or data loading.",
+      "repo": "vercel-labs/agent-skills",
+      "path": "skills/react-best-practices",
+      "commit": "5a37a6329fbad3666c3207392a6a7c0110e92efb"
+    },
+    {
+      "name": "accessibility-engineering",
+      "description": "WCAG 2.2 AA auditing and remediation for keyboard, focus, ARIA, and contrast.",
+      "when_to_use": "Use when a slice builds forms, navigation, dialogs, or interactive web UI components.",
+      "repo": "addyosmani/agent-skills",
+      "path": "skills/accessibility-engineering",
+      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488"
+    },
+    {
+      "name": "webapp-testing",
+      "description": "Local web application E2E testing patterns using Playwright.",
+      "when_to_use": "Use when QA automates browser-based E2E verification against a local web application.",
+      "repo": "anthropics/skills",
+      "path": "skills/webapp-testing",
+      "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0"
+    },
+    {
+      "name": "mcp-builder",
+      "description": "Design and testing guide for Model Context Protocol (MCP) servers and tools.",
+      "when_to_use": "Use when a slice builds an MCP server or exposes tools over Model Context Protocol.",
+      "repo": "anthropics/skills",
+      "path": "skills/mcp-builder",
+      "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0"
+    },
+    {
+      "name": "setup-pre-commit",
+      "description": "Configure Husky, lint-staged, formatting, typecheck, and test pre-commit hooks.",
+      "when_to_use": "Use when a JS/TS repository needs automated pre-commit lint and typecheck hooks.",
+      "repo": "mattpocock/skills",
+      "path": "skills/misc/setup-pre-commit",
+      "commit": "f72828b1963140a33111a18bb3c4c64ebac305bc"
+    },
+    {
+      "name": "asd-ste100",
+      "description": "Simplified Technical English (ASD-STE100) rules and ste-lint.py checker.",
+      "when_to_use": "Use when communication_mode is set to ste100 or a slice produces strict technical prose.",
+      "repo": "danyuchn/asd-ste100-skill",
+      "path": ".",
+      "commit": "c5026c9e262e62bf8c500a46a195a92b2469765f"
+    },
+    {
+      "name": "caveman",
+      "description": "Ultra-compressed terse communication style preserving all technical facts.",
+      "when_to_use": "Use when communication_mode is set to caveman for minimal-token chat responses.",
+      "repo": "JuliusBrussee/caveman",
+      "path": "skills/caveman",
+      "commit": "c1b12c1771c2314a7f2ea0ec7d503f50e323f6c4"
     }
   ]
 }

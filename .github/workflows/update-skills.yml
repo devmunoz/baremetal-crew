@@ -1,4 +1,4 @@
-name: Sync and Update Skills
+name: Check and Propose Skills Catalog Updates
 
 on:
   schedule:
@@ -10,7 +10,7 @@ permissions:
   pull-requests: write
 
 jobs:
-  sync-skills:
+  update-catalog:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -21,15 +21,65 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Run skills synchronizer
+      - name: Check upstream HEAD SHAs and verify SKILL.md paths
         run: |
-          chmod +x bin/bmc-index-skills
-          ./bin/bmc-index-skills --update-local
+          python3 -c '
+          import json, subprocess
 
-      - name: Check for modified skills
+          catalog_path = "knowledge/skills-catalog.json"
+          with open(catalog_path, "r", encoding="utf-8") as f:
+              catalog = json.load(f)
+
+          assert catalog.get("version") == 2, "Expected v2 skills-catalog.json"
+          skills = catalog["skills"]
+
+          repo_heads = {}
+          for entry in skills:
+              repo = entry["repo"]
+              if repo in repo_heads:
+                  continue
+              res = subprocess.run(
+                  ["git", "ls-remote", f"https://github.com/{repo}.git", "HEAD"],
+                  capture_output=True, text=True, timeout=20
+              )
+              if res.returncode == 0 and res.stdout.strip():
+                  repo_heads[repo] = res.stdout.strip().split()[0]
+
+          changed = False
+          for entry in skills:
+              repo = entry["repo"]
+              name = entry["name"]
+              old_sha = entry["commit"]
+              skill_path = entry["path"]
+              latest_sha = repo_heads.get(repo)
+              if not latest_sha or latest_sha == old_sha:
+                  continue
+              rel_skill = "SKILL.md" if skill_path == "." else f"{skill_path}/SKILL.md"
+              raw_url = f"https://raw.githubusercontent.com/{repo}/{latest_sha}/{rel_skill}"
+              probe = subprocess.run(
+                  ["curl", "-fsSL", "-o", "/dev/null", "-w", "%{http_code}", raw_url],
+                  capture_output=True, text=True, timeout=20
+              )
+              if probe.returncode == 0 and probe.stdout.strip() == "200":
+                  print(f"Update verified: {name} {old_sha[:7]} -> {latest_sha[:7]}")
+                  entry["commit"] = latest_sha
+                  changed = True
+              else:
+                  print(f"Skipping {name}: SKILL.md missing at {latest_sha[:7]}")
+
+          if changed:
+              with open(catalog_path, "w", encoding="utf-8") as f:
+                  json.dump(catalog, f, indent=2)
+                  f.write("\n")
+          '
+
+      - name: Validate catalog and docs integrity
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Check for catalog changes
         id: git_status
         run: |
-          if [ -n "$(git status --porcelain .agents/skills/)" ]; then
+          if [ -n "$(git status --porcelain knowledge/skills-catalog.json)" ]; then
             echo "has_changes=true" >> "$GITHUB_OUTPUT"
           else
             echo "has_changes=false" >> "$GITHUB_OUTPUT"
@@ -40,11 +90,10 @@ jobs:
         uses: peter-evans/create-pull-request@v6
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          commit-message: "chore(skills): sync local skills with upstream catalogs"
-          title: "chore(skills): sync local skills with upstream catalogs"
+          commit-message: "chore(skills): bump pinned SHAs in skills-catalog.json"
+          title: "chore(skills): bump pinned SHAs in skills-catalog.json"
           body: |
-            Automated weekly synchronization of `.agents/skills/` from pre-approved upstream catalogs.
-
-            Generated automatically by `.github/workflows/update-skills.yml`.
-          branch: auto-update-skills
+            Automated weekly check of pinned commit SHAs in `knowledge/skills-catalog.json`.
+            Every updated `SKILL.md` path was verified at the target SHA; review before merging.
+          branch: auto-update-skills-catalog
           delete-branch: true
