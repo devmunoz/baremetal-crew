@@ -98,7 +98,7 @@ curl -L "https://raw.githubusercontent.com/devmunoz/baremetal-crew/master/instal
 * `task <SXX> <TASK-ID> <status>`: Record task progress (`Pending`, `In Development`, `Ready for QA`, `Pending Correction`, `QA Passed`, `Blocked`).
 * `reject <SXX> <TASK-ID> <reason>`: Increment ping-pong counter and auto-block at `max_ping_pong`.
 * `event <SXX> <role> <type> <message>`: Log an audit event.
-* `active` / `show-slice <SXX>` / `check-dependency <SXX>` / `audit [limit]`: Query active slices, slice details, dependency completion, and invalid CLI invocations.
+* `active` / `status [SXX]` / `show-slice <SXX>` / `check-dependency <SXX>` / `audit [limit]`: Query active slices, slice details, dependency completion, and invalid CLI invocations.
 
 ### 2. Configuration (`.bmc-stuff/bin/bmc-config`)
 * `show`: Print `.bmc-stuff/config.json`.

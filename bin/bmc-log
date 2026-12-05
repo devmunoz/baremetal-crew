@@ -818,6 +818,7 @@ def print_usage():
     print("  bmc-log reject <slice_id> <task_id> <reason>")
     print("  bmc-log event <slice_id> <agent_role> <event_type> <message>")
     print("  bmc-log active")
+    print("  bmc-log status [slice_id]")
     print("  bmc-log show-slice <slice_id>")
     print("  bmc-log check-dependency <slice_id>")
     print("  bmc-log audit [limit]")
@@ -878,6 +879,12 @@ def main():
 
         elif action == "active":
             list_active_slices()
+
+        elif action == "status":
+            if len(sys.argv) >= 3:
+                show_slice(sys.argv[2])
+            else:
+                list_active_slices()
 
         elif action == "show-slice":
             if len(sys.argv) < 3:

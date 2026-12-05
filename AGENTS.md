@@ -5,7 +5,7 @@ This repository contains the source code, CLI utilities, knowledge base, and pri
 
 ## Architecture & Key Directories
 1. **`install.sh`**: Deploys `.bmc-stuff/` (`bin/`, `knowledge/`, `config.json`, `work/`) and `.agents/skills/` (`crew/`) into target repositories, handles v1.x -> v2.0.0 upgrades, and checks `.gitignore` hygiene.
-2. **`bin/bmc-log`**: Python 3 SQLite state machine for `.bmc-stuff/crew.db` (`next-slice`, `cbo-sign`, `revert`, `abort`, `transition`, `task`, `reject`, `event`, `active`, `show-slice`, `check-dependency`, `audit`).
+2. **`bin/bmc-log`**: Python 3 SQLite state machine for `.bmc-stuff/crew.db` (`next-slice`, `cbo-sign`, `revert`, `abort`, `transition`, `task`, `reject`, `event`, `active`, `status`, `show-slice`, `check-dependency`, `audit`).
 3. **`bin/bmc-config`**: Python 3 CLI for `.bmc-stuff/config.json` (`show`, `get`, `set`, `init`).
 4. **`bin/bmc-index-skills`**: Python 3 on-demand SHA-pinned skills manager (`list`, `install`, `check`, `sync`) reading `knowledge/skills-catalog.json`.
 5. **`knowledge/`**: Single global spec ([knowledge/MANIFESTO.md](knowledge/MANIFESTO.md)), curated catalog ([knowledge/skills-catalog.json](knowledge/skills-catalog.json)), and templates (`knowledge/templates/`).

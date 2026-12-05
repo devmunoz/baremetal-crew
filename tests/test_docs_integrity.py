@@ -202,7 +202,7 @@ class TestDocsIntegrity(unittest.TestCase):
         for req in ("install.sh", "bin/bmc-log", "knowledge/MANIFESTO.md", "crew/software-architect/SKILL.md"):
             self.assertIn(req, names)
         for name in names:
-            for bad in ("tests/", "guardrails.md", "principles.md", "tech.md", "tech-guru"):
+            for bad in ("tests/", "evals/", "guardrails.md", "principles.md", "tech.md", "tech-guru"):
                 self.assertNotIn(bad, name)
 
 

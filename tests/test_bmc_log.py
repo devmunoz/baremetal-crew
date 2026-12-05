@@ -239,6 +239,13 @@ class TestBmcLog(unittest.TestCase):
         r_help = run_cmd([self.bmc_log, "--help"])
         self.assertEqual(r_help.returncode, 0)
 
+        run_cmd([self.bmc_log, "task", "S01", "S01-01", "Pending"])
+        r_st_all = run_cmd([self.bmc_log, "status"])
+        self.assertEqual(r_st_all.returncode, 0)
+        r_st_s01 = run_cmd([self.bmc_log, "status", "S01"])
+        self.assertEqual(r_st_s01.returncode, 0)
+        self.assertIn("S01-01", r_st_s01.stdout)
+
         r_bad_audit = run_cmd([self.bmc_log, "audit", "abc"])
         self.assertEqual(r_bad_audit.returncode, 1)
         self.assertNotIn("Database error", r_bad_audit.stdout)
@@ -246,6 +253,7 @@ class TestBmcLog(unittest.TestCase):
         r_audit = run_cmd([self.bmc_log, "audit"])
         self.assertEqual(r_audit.returncode, 0)
         self.assertNotIn("--help", r_audit.stdout)
+        self.assertNotIn("status", r_audit.stdout)
         self.assertIn("abc", r_audit.stdout)
 
     def test_v1_database_migration_preserves_tasks(self):

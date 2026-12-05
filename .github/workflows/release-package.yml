@@ -96,7 +96,7 @@ jobs:
           ]
           for req in required:
               assert req in names, f"Missing required archive entry: {req}"
-          forbidden = ["tests/", "guardrails.md", "principles.md", "tech.md", "tech-guru"]
+          forbidden = ["tests/", "evals/", "guardrails.md", "principles.md", "tech.md", "tech-guru"]
           for name in names:
               for bad in forbidden:
                   assert bad not in name, f"Forbidden entry in release tarball: {name}"
