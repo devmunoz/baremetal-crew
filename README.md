@@ -115,14 +115,34 @@ curl -L "https://raw.githubusercontent.com/devmunoz/baremetal-crew/master/instal
 
 ## Migration Guide (v1.x -> v2.0.0)
 
-Running `./install.sh /path/to/project -y` over an existing v1.x installation migrates safely while preserving `.bmc-stuff/work/`, `.bmc-stuff/crew.db`, and user settings in `.bmc-stuff/config.json`:
+### 1. Run the Upgrade
+Run either command against your existing v1.x project (preserves `.bmc-stuff/work/`, `.bmc-stuff/crew.db`, and user settings in `.bmc-stuff/config.json`):
 
-* **Consolidated Governance:** `guardrails.md`, `principles.md`, and `tech.md` are merged into a single [knowledge/MANIFESTO.md](knowledge/MANIFESTO.md) and removed during upgrade.
+```bash
+# Local clone
+./install.sh /path/to/project -y
+
+# Or standalone remote upgrade inside the target project root
+curl -L "https://raw.githubusercontent.com/devmunoz/baremetal-crew/master/install.sh" | bash -s -- . -y
+```
+
+Ensure your `.gitignore` covers BMC runtime files (the installer warns if any are missing):
+```gitignore
+.bmc-stuff/crew.db*
+.bmc-stuff/worktrees/
+.bmc-stuff/skills-cache/
+```
+
+### 2. What Migrates Automatically
+* **Consolidated Governance:** `guardrails.md`, `principles.md`, and `tech.md` are merged into [knowledge/MANIFESTO.md](knowledge/MANIFESTO.md) and removed during upgrade.
 * **Removed `tech-guru` Role:** `.agents/skills/tech-guru/` (when BMC-managed) is removed; the SA consults `skills-catalog.json` offline in Phase 2. Custom user skills are preserved.
 * **No Root Symlinks:** Legacy `bmc-log` and `bmc-config` symlinks in the project root are removed cleanly; invoke `.bmc-stuff/bin/bmc-log` and `.bmc-stuff/bin/bmc-config` directly.
-* **Deprecated `-i` / `--index-skills`:** Emits a soft `[NOTE]` instead of cloning all upstream repos. Install only needed skills via `.bmc-stuff/bin/bmc-index-skills install <skill>`.
 * **SQLite & Config Cleanup:** `bmc-log` migrates v1.x `tasks` tables automatically, and `bmc-config` strips retired keys (`tg_auto_check_blueprint`).
-* **`.gitignore` Hygiene:** `install.sh` checks and warns if `.bmc-stuff/crew.db`, `.bmc-stuff/worktrees/`, or `.bmc-stuff/skills-cache/` are not ignored.
+
+### 3. Breaking Changes & Optional Cleanup
+* **Deprecated `-i` / `--index-skills`:** Emits a soft `[NOTE]` instead of cloning all upstream repos. Remove legacy v1 cache if no longer needed (`rm -rf .bmc-stuff/skills-cache`), and adopt any previously installed external skills into v2 SHA-pinned management with `.bmc-stuff/bin/bmc-index-skills install <skill> --force`.
+* **Stricter `bmc-log` CLI:** `bmc-log task` no longer accepts a manual 4th `ping_pong_count` argument (use `bmc-log reject <SXX> <TASK-ID> "<reason>"`), and `bmc-log cbo-sign` no longer skips `Phase 4: Validation` from `Phase 3: Execution`.
+* **Target `AGENTS.md`:** Review your project's `AGENTS.md` and remove any manual references to retired files (`guardrails.md`, `principles.md`, `tech.md`).
 
 ---
 
