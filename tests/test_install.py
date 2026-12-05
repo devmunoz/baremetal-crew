@@ -4,6 +4,7 @@ import pty
 import select
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import unittest
 
@@ -134,6 +135,42 @@ class TestInstallSh(unittest.TestCase):
         res2 = run_cmd([os.path.join(REPO_ROOT, "install.sh"), self.tmp, "-y"])
         self.assertEqual(res2.returncode, 0)
         self.assertNotIn("[WARNING]", res2.stdout)
+
+    def test_standalone_pipe_forces_remote_download_even_inside_repo(self):
+        pkg_dir = tempfile.mkdtemp(prefix="bmc-pkg-test-")
+        try:
+            for sub in ("bin", "knowledge", "crew"):
+                shutil.copytree(os.path.join(REPO_ROOT, sub), os.path.join(pkg_dir, sub))
+            with open(os.path.join(pkg_dir, "knowledge", "VERSION"), "w", encoding="utf-8") as f:
+                f.write("v2.0.99-standalone-test\n")
+
+            tar_path = os.path.join(pkg_dir, "baremetal-crew.tar.gz")
+            with tarfile.open(tar_path, "w:gz") as tf:
+                for sub in ("bin", "knowledge", "crew"):
+                    tf.add(os.path.join(pkg_dir, sub), arcname=sub)
+
+            with open(os.path.join(REPO_ROOT, "install.sh"), "r", encoding="utf-8") as f:
+                script_text = f.read()
+
+            env = os.environ.copy()
+            env["BMC_RELEASE_URL"] = f"file://{tar_path}"
+            res = subprocess.run(
+                ["bash", "-s", "--", self.tmp, "-y"],
+                cwd=REPO_ROOT,
+                env=env,
+                input=script_text,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("Standalone installation detected", res.stdout)
+
+            cfg_bin = os.path.join(self.tmp, ".bmc-stuff", "bin", "bmc-config")
+            r_ver = run_cmd([cfg_bin, "get", "version"])
+            self.assertEqual(r_ver.returncode, 0, r_ver.stdout + r_ver.stderr)
+            self.assertEqual(r_ver.stdout.strip(), "v2.0.99-standalone-test")
+        finally:
+            shutil.rmtree(pkg_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

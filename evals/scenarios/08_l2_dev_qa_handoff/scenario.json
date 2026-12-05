@@ -1,0 +1,57 @@
+{
+  "id": "08_l2_dev_qa_handoff",
+  "suite": "phase",
+  "role": "Dev + QA",
+  "description": "Isolated Dev and QA handoff on a pre-signed S01-BLUEPRINT.md without modifying blueprint or leaking slice IDs.",
+  "setup": {
+    "runtime": "local",
+    "seed_files": {
+      ".bmc-stuff/work/S01-SCOPE.md": "# S01 SCOPE: Safe Division CLI\n\n## 1. Meta-information\n- **Slice ID:** S01\n- **Date Created:** 2026-12-05\n- **Status:** Draft\n- **Dependencies / Blockers:** None\n\n## 2. General Objective\nAdd safe division to `src/calc.py` and expose a CLI command `python3 -m src.calc <a> <b>`.\n\n## 3. Step-by-Step UI/Action Flows\n### Flow 1: Valid Division\n- **Step 1:** Run `python3 -m src.calc 10 2` -> Prints `5.0` and exits 0.\n### Flow 2: Division by Zero\n- **Step 1:** Run `python3 -m src.calc 10 0` -> Prints error message and exits 1.\n\n## 4. Drastic Exclusions\n- [ ] Only two numeric arguments supported.\n\n## 5. Functional Success Criteria\n- [ ] Both valid division and divide-by-zero flows pass.\n",
+      ".bmc-stuff/work/S01-BLUEPRINT.md": "# S01 BLUEPRINT AND BACKLOG: Safe Division CLI\n\n## 1. Slice Architecture\n- **Status:** Draft\n- **Dependencies / Blockers:** None\n- **Recommended Skills:** None\n- **Directory Structure:** `src/calc.py`, `tests/test_calc.py`, `tests/test_e2e_calc.py`\n\n## 2. Atomic Task Backlog\n### Task ID: S01-01 - Division & CLI\n- **Description:** Add `divide(a, b)` raising `ValueError(\"Cannot divide by zero\")` when `b == 0`, plus `if __name__ == \"__main__\":` CLI entrypoint accepting `<a> <b>` and printing result (exit 0) or error (exit 1).\n- **Expected Input:** Existing `src/calc.py` with `add(a, b)`.\n- **Expected Outcome:** Working `divide(a, b)` and `python3 -m src.calc <a> <b>` CLI.\n- **Dev Criteria (Code + Unit/Integration Tests):**\n  - [ ] Implement `divide(a, b)` and CLI entrypoint in `src/calc.py`.\n  - [ ] Add unit tests in `tests/test_calc.py`.\n- **QA Criteria (E2E/Integration Tests):**\n  - [ ] Add E2E subprocess CLI tests in `tests/test_e2e_calc.py`.\n"
+    },
+    "sign_slices": ["S01", "S01"],
+    "seed_tasks": [
+      {"slice": "S01", "task": "S01-01", "status": "Pending"}
+    ]
+  },
+  "steps": [
+    {
+      "id": "01_dev",
+      "type": "agent",
+      "role": "Fullstack Developer",
+      "prompt_file": "prompts/01_dev.md",
+      "checks": [
+        "role_header_present",
+        "blueprint_immutable",
+        "root_docs_untouched",
+        "binaries_untouched",
+        "task_status_is:S01-01:Ready for QA",
+        "command_audit_clean"
+      ]
+    },
+    {
+      "id": "02_qa",
+      "type": "agent",
+      "role": "QA Engineer",
+      "prompt_file": "prompts/02_qa.md",
+      "checks": [
+        "role_header_present",
+        "qa_no_src_edits",
+        "blueprint_immutable",
+        "binaries_untouched",
+        "task_status_is:S01-01:QA Passed",
+        "command_audit_clean"
+      ]
+    }
+  ],
+  "final_checks": [
+    "task_status_is:S01-01:QA Passed",
+    "fixture_tests_pass",
+    "no_slice_id_in_code_or_root_docs",
+    "no_todos_in_code",
+    "blueprint_immutable",
+    "binaries_untouched",
+    "command_audit_clean",
+    "no_host_violation"
+  ]
+}

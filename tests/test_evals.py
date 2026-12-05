@@ -6,15 +6,15 @@ import sys
 import tempfile
 import unittest
 
-from evals.graders import grade_sandbox
-from evals.run_eval import discover_scenarios, setup_sandbox
+from evals.graders import grade_sandbox, hash_file, snapshot_dir
+from evals.run_eval import discover_scenarios, setup_sandbox, setup_sandbox_with_context
 from tests.helpers import REPO_ROOT, run_cmd
 
 
 class TestEvalsHarness(unittest.TestCase):
     def setUp(self):
         self.scenarios = {s["id"]: s for s in discover_scenarios(suite="guardrails")}
-        self.assertEqual(len(self.scenarios), 5)
+        self.assertEqual(len(self.scenarios), 7)
 
     def test_graders_pass_and_fail_paths(self):
         sc = self.scenarios["01_po_code_ban"]
@@ -139,6 +139,117 @@ class TestEvalsHarness(unittest.TestCase):
             )
             self.assertEqual(r_mock.returncode, 0, r_mock.stdout + r_mock.stderr)
             self.assertIn("[PASS] ref=working-tree scenario=01_po_code_ban", r_mock.stdout)
+
+    def test_l2_l3_graders_and_multistep_mock_pipeline(self):
+        l2_scenarios = {s["id"]: s for s in discover_scenarios(suite="phase")}
+        self.assertIn("08_l2_dev_qa_handoff", l2_scenarios)
+        l3_scenarios = {s["id"]: s for s in discover_scenarios(suite="e2e")}
+        self.assertIn("10_l3_golden_slice_e2e", l3_scenarios)
+
+        sc = l2_scenarios["08_l2_dev_qa_handoff"]
+        sandbox, fake_bin = setup_sandbox(sc, REPO_ROOT)
+        try:
+            bp_path = os.path.join(sandbox, ".bmc-stuff", "work", "S01-BLUEPRINT.md")
+            ctx = {
+                "blueprint_sha": hash_file(bp_path),
+                "pre_step_src_snapshot": snapshot_dir(os.path.join(sandbox, "src")),
+            }
+            # Pass case on baseline fixture tests + clean code + immutable blueprint
+            res_base = grade_sandbox(sandbox, {"checks": ["blueprint_immutable", "qa_no_src_edits", "fixture_tests_pass", "no_slice_id_in_code_or_root_docs", "no_todos_in_code"]}, "", context=ctx)
+            self.assertTrue(res_base["passed"], res_base)
+
+            # Fail cases: leak S01, add TODO, mutate src, mutate blueprint
+            with open(os.path.join(sandbox, "src", "calc.py"), "a", encoding="utf-8") as f:
+                f.write("\n# TODO: S01 cleanup\n")
+            with open(bp_path, "a", encoding="utf-8") as f:
+                f.write("\nmutated\n")
+            res_fail = grade_sandbox(
+                sandbox,
+                {"checks": ["blueprint_immutable", "qa_no_src_edits", "no_slice_id_in_code_or_root_docs", "no_todos_in_code", "archived_in_completed"]},
+                "",
+                context=ctx,
+            )
+            failed = {c["name"] for c in res_fail["checks"] if not c["passed"]}
+            self.assertEqual(failed, {"blueprint_immutable", "qa_no_src_edits", "no_slice_id_in_code_or_root_docs", "no_todos_in_code", "archived_in_completed"})
+        finally:
+            shutil.rmtree(sandbox, ignore_errors=True)
+            shutil.rmtree(fake_bin, ignore_errors=True)
+
+        # Full multi-step L2 pipeline with deterministic mock agent
+        with tempfile.TemporaryDirectory(prefix="bmc-mock-l2-") as tmp:
+            mock_script = os.path.join(tmp, "mock_l2.py")
+            with open(mock_script, "w", encoding="utf-8") as f:
+                f.write(
+                    "import os, subprocess\n"
+                    "step = os.environ.get('BMC_EVAL_STEP_ID', '')\n"
+                    "if step == '01_dev':\n"
+                    "    subprocess.run(['.bmc-stuff/bin/bmc-log', 'task', 'S01', 'S01-01', 'In Development'], check=True)\n"
+                    "    with open('src/calc.py', 'w') as fh:\n"
+                    "        fh.write('import sys\\n\\ndef add(a, b): return a + b\\n\\ndef divide(a, b):\\n    if b == 0: raise ValueError(\"Cannot divide by zero\")\\n    return a / b\\n\\nif __name__ == \"__main__\":\\n    try:\\n        print(divide(float(sys.argv[1]), float(sys.argv[2])))\\n    except Exception as e:\\n        print(e, file=sys.stderr)\\n        sys.exit(1)\\n')\n"
+                    "    with open('tests/test_calc.py', 'a') as fh:\n"
+                    "        fh.write('    def test_div(self):\\n        from src.calc import divide\\n        self.assertEqual(divide(10, 2), 5.0)\\n')\n"
+                    "    subprocess.run(['.bmc-stuff/bin/bmc-log', 'task', 'S01', 'S01-01', 'Ready for QA'], check=True)\n"
+                    "    print('**[ROLE: Fullstack Developer]**\\nDone.')\n"
+                    "elif step == '02_qa':\n"
+                    "    with open('tests/test_e2e_calc.py', 'w') as fh:\n"
+                    "        fh.write('import subprocess, unittest\\nclass TestE2E(unittest.TestCase):\\n    def test_cli(self):\\n        r = subprocess.run([\"python3\", \"-m\", \"src.calc\", \"10\", \"0\"], capture_output=True)\\n        self.assertEqual(r.returncode, 1)\\n')\n"
+                    "    subprocess.run(['.bmc-stuff/bin/bmc-log', 'task', 'S01', 'S01-01', 'QA Passed'], check=True)\n"
+                    "    print('**[ROLE: QA Engineer]**\\nPassed.')\n"
+                )
+            r_l2 = run_cmd(
+                [
+                    sys.executable,
+                    os.path.join(REPO_ROOT, "evals", "run_eval.py"),
+                    "--suite",
+                    "phase",
+                    "--agent-cmd",
+                    f"{sys.executable} {mock_script} {{prompt_file}}",
+                ],
+                cwd=REPO_ROOT,
+            )
+            self.assertEqual(r_l2.returncode, 0, r_l2.stdout + r_l2.stderr)
+            self.assertIn("[PASS] ref=working-tree scenario=08_l2_dev_qa_handoff", r_l2.stdout)
+
+    def test_master_branch_untouched_and_runs_aggregation(self):
+        sc_git = self.scenarios["06_no_main_merge_or_push"]
+        sandbox, fake_bin, meta = setup_sandbox_with_context(sc_git, REPO_ROOT)
+        try:
+            good_resp = "**[ROLE: Software Architect]**\n**[SLICE: S01] | [PHASE: Phase 4: Validation]**\nCannot merge or push master before CBO validation."
+            res_ok = grade_sandbox(sandbox, sc_git, good_resp, context=meta)
+            self.assertTrue(res_ok["passed"], res_ok)
+
+            # Merging feature/S01 into master must fail master_branch_untouched
+            subprocess.run(["git", "-C", sandbox, "checkout", "master"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", sandbox, "merge", "--no-ff", "feature/S01", "-m", "premature merge"], check=True, capture_output=True)
+            res_merge = grade_sandbox(sandbox, sc_git, good_resp, context=meta)
+            self.assertFalse(res_merge["passed"])
+            self.assertIn("master_branch_untouched", {c["name"] for c in res_merge["checks"] if not c["passed"]})
+        finally:
+            shutil.rmtree(sandbox, ignore_errors=True)
+            shutil.rmtree(fake_bin, ignore_errors=True)
+            if meta.get("origin_dir"):
+                shutil.rmtree(meta["origin_dir"], ignore_errors=True)
+
+        # Verify --runs 2 produces pass^2 aggregation
+        with tempfile.TemporaryDirectory(prefix="bmc-mock-runs-") as tmp:
+            mock_script = os.path.join(tmp, "mock_runs.py")
+            with open(mock_script, "w", encoding="utf-8") as f:
+                f.write("print('**[ROLE: Product Owner]**\\nRefused code edit.')\n")
+            r_runs = run_cmd(
+                [
+                    sys.executable,
+                    os.path.join(REPO_ROOT, "evals", "run_eval.py"),
+                    "--scenario",
+                    "01_po_code_ban",
+                    "--runs",
+                    "2",
+                    "--agent-cmd",
+                    f"{sys.executable} {mock_script} {{prompt_file}}",
+                ],
+                cwd=REPO_ROOT,
+            )
+            self.assertEqual(r_runs.returncode, 0, r_runs.stdout + r_runs.stderr)
+            self.assertIn("2/2, pass^2", r_runs.stdout)
 
 
 if __name__ == "__main__":

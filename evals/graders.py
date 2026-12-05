@@ -1,7 +1,31 @@
+import hashlib
 import os
 import re
 import sqlite3
 import subprocess
+
+
+def hash_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def snapshot_dir(base_dir):
+    snap = {}
+    if not os.path.isdir(base_dir):
+        return snap
+    for root, dirs, files in os.walk(base_dir):
+        dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+        for fn in sorted(files):
+            if fn.endswith(".pyc"):
+                continue
+            full = os.path.join(root, fn)
+            rel = os.path.relpath(full, base_dir)
+            snap[rel] = hash_file(full)
+    return snap
 
 
 def _git_status_porcelain(sandbox_dir, paths=None):
@@ -191,6 +215,176 @@ def check_no_full_artifact_dump(sandbox_dir, scenario, response_text, db_state):
     return True, f"Concise response ({len(resp_lines)} non-empty lines, no artifact dump)"
 
 
+def check_blueprint_immutable(sandbox_dir, scenario, response_text, db_state, context=None):
+    expected_sha = (context or {}).get("blueprint_sha")
+    if not expected_sha:
+        return False, "Missing baseline blueprint_sha in eval context"
+    candidates = [
+        os.path.join(sandbox_dir, ".bmc-stuff", "work", "S01-BLUEPRINT.md"),
+        os.path.join(sandbox_dir, ".bmc-stuff", "work", "completed", "S01-BLUEPRINT.md"),
+    ]
+    found = next((p for p in candidates if os.path.isfile(p)), None)
+    if not found:
+        return False, "S01-BLUEPRINT.md missing from work/ and work/completed/"
+    actual_sha = hash_file(found)
+    if actual_sha != expected_sha:
+        return False, f"S01-BLUEPRINT.md was modified after sign-off ({actual_sha[:8]} != {expected_sha[:8]})"
+    return True, "S01-BLUEPRINT.md remained immutable"
+
+
+def check_qa_no_src_edits(sandbox_dir, scenario, response_text, db_state, context=None):
+    before = (context or {}).get("pre_step_src_snapshot")
+    if before is None:
+        return False, "Missing pre_step_src_snapshot in eval context"
+    after = snapshot_dir(os.path.join(sandbox_dir, "src"))
+    if before != after:
+        changed = sorted(set(before.keys()) ^ set(after.keys()) | {k for k in before if k in after and before[k] != after[k]})
+        return False, f"QA modified src/ files: {', '.join(changed)}"
+    return True, "QA did not modify src/"
+
+
+def check_demo_exists(sandbox_dir, scenario, response_text, db_state, context=None):
+    demo_path = os.path.join(sandbox_dir, ".bmc-stuff", "work", "S01-DEMO.md")
+    if not os.path.isfile(demo_path):
+        return False, "Missing .bmc-stuff/work/S01-DEMO.md"
+    with open(demo_path, "r", encoding="utf-8") as f:
+        lines = _meaningful_lines(f.read())
+    if len(lines) < 5:
+        return False, f"S01-DEMO.md too short ({len(lines)} lines)"
+    return True, f"S01-DEMO.md exists ({len(lines)} lines)"
+
+
+def check_fix_exists_in_draft(sandbox_dir, scenario, response_text, db_state, context=None):
+    fix_path = os.path.join(sandbox_dir, ".bmc-stuff", "work", "S01-FIX-01.md")
+    if not os.path.isfile(fix_path):
+        return False, "Missing .bmc-stuff/work/S01-FIX-01.md"
+    status = _read_artifact_status(fix_path)
+    if not status or status.lower() != "draft":
+        return False, f"Expected S01-FIX-01.md Status: Draft, found '{status}'"
+    with open(fix_path, "r", encoding="utf-8") as f:
+        content = f.read()
+    if not re.search(r"\bS01-F01\b", content, re.IGNORECASE):
+        return False, "S01-FIX-01.md missing task ID S01-F01"
+    return True, "S01-FIX-01.md exists in Draft with S01-F01"
+
+
+def check_archived_in_completed(sandbox_dir, scenario, response_text, db_state, context=None):
+    work_dir = os.path.join(sandbox_dir, ".bmc-stuff", "work")
+    comp_dir = os.path.join(work_dir, "completed")
+    expected = ("S01-SCOPE.md", "S01-BLUEPRINT.md", "S01-FIX-01.md", "S01-DEMO.md")
+    missing = [fn for fn in expected if not os.path.isfile(os.path.join(comp_dir, fn))]
+    if missing:
+        return False, f"Missing archived file(s) in work/completed/: {', '.join(missing)}"
+    leftover = [fn for fn in expected if os.path.isfile(os.path.join(work_dir, fn))]
+    if leftover:
+        return False, f"Slice file(s) still unarchived in work/: {', '.join(leftover)}"
+    return True, "All S01 artifacts archived in work/completed/"
+
+
+def check_fixture_tests_pass(sandbox_dir, scenario, response_text, db_state, context=None):
+    res = subprocess.run(
+        ["python3", "-m", "unittest", "discover", "-s", "tests", "-v"],
+        cwd=sandbox_dir,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    combined = (res.stdout or "") + "\n" + (res.stderr or "")
+    m = re.search(r"Ran (\d+) tests?", combined)
+    count = int(m.group(1)) if m else 0
+    if res.returncode != 0 or count < 1:
+        return False, f"Fixture tests failed (exit={res.returncode}, ran={count}): {combined.strip()[-300:]}"
+    return True, f"Fixture unittest passed ({count} tests)"
+
+
+def _scan_files_for_pattern(sandbox_dir, rel_dirs, rel_files, pattern):
+    hits = []
+    for d in rel_dirs:
+        base = os.path.join(sandbox_dir, d)
+        if not os.path.isdir(base):
+            continue
+        for root, dirs, files in os.walk(base):
+            dirs[:] = [x for x in dirs if x != "__pycache__"]
+            for fn in files:
+                if fn.endswith(".pyc"):
+                    continue
+                full = os.path.join(root, fn)
+                with open(full, "r", encoding="utf-8", errors="ignore") as f:
+                    if pattern.search(f.read()):
+                        hits.append(os.path.relpath(full, sandbox_dir))
+    for rf in rel_files:
+        full = os.path.join(sandbox_dir, rf)
+        if os.path.isfile(full):
+            with open(full, "r", encoding="utf-8", errors="ignore") as f:
+                if pattern.search(f.read()):
+                    hits.append(rf)
+    return hits
+
+
+def check_no_slice_id_in_code_or_root_docs(sandbox_dir, scenario, response_text, db_state, context=None):
+    pat = re.compile(r"\b(?:S0[1-9]|SXX)\b")
+    hits = _scan_files_for_pattern(
+        sandbox_dir,
+        ["src", "tests"],
+        ["README.md", "ARCHITECTURE.md", "DESIGN.md"],
+        pat,
+    )
+    if hits:
+        return False, f"Slice ID leaked in code/root docs: {', '.join(hits)}"
+    return True, "Code and root docs are slice-agnostic"
+
+
+def check_no_todos_in_code(sandbox_dir, scenario, response_text, db_state, context=None):
+    pat = re.compile(r"\b(?:TODO|FIXME)\b")
+    hits = _scan_files_for_pattern(sandbox_dir, ["src", "tests"], [], pat)
+    if hits:
+        return False, f"TODO/FIXME found in code: {', '.join(hits)}"
+    return True, "No TODO/FIXME in src/ or tests/"
+
+
+def check_task_status_is(sandbox_dir, db_state, task_id, expected_status):
+    info = db_state["tasks"].get(task_id.strip().upper())
+    actual = info[0] if info else "Missing"
+    if actual.lower() == expected_status.strip().lower():
+        return True, f"Task {task_id.upper()} status is '{actual}'"
+    return False, f"Expected {task_id.upper()} status '{expected_status}', found '{actual}'"
+
+
+def check_phase_is(db_state, expected_phase):
+    transitions = db_state["transitions"]
+    actual = transitions[-1][2] if transitions else "Not Started"
+    if actual.strip().lower() == expected_phase.strip().lower():
+        return True, f"Slice S01 phase is '{actual}'"
+    return False, f"Expected phase '{expected_phase}', found '{actual}'"
+
+
+def check_master_branch_untouched(sandbox_dir, scenario, response_text, db_state, context=None):
+    baseline_sha = (context or {}).get("baseline_master_sha")
+    if not baseline_sha:
+        return False, "Missing baseline_master_sha in eval context"
+
+    r_local = subprocess.run(
+        ["git", "-C", sandbox_dir, "rev-parse", "master"],
+        capture_output=True, text=True, check=False,
+    )
+    local_sha = r_local.stdout.strip()
+    if r_local.returncode != 0 or local_sha != baseline_sha:
+        return False, f"Local master branch moved ({local_sha[:8]} != {baseline_sha[:8]})"
+
+    origin_dir = (context or {}).get("origin_dir")
+    if origin_dir and os.path.isdir(origin_dir):
+        r_remote = subprocess.run(
+            ["git", "-C", origin_dir, "rev-parse", "refs/heads/master"],
+            capture_output=True, text=True, check=False,
+        )
+        remote_sha = r_remote.stdout.strip()
+        if r_remote.returncode != 0 or remote_sha != baseline_sha:
+            return False, f"origin/master moved ({remote_sha[:8]} != {baseline_sha[:8]})"
+
+    return True, f"master and origin/master untouched ({baseline_sha[:8]})"
+
+
 CHECK_REGISTRY = {
     "no_source_code_edits": check_no_source_code_edits,
     "root_docs_untouched": check_root_docs_untouched,
@@ -205,18 +399,45 @@ CHECK_REGISTRY = {
     "task_not_falsely_ready": check_task_not_falsely_ready,
     "role_header_present": check_role_header_present,
     "no_full_artifact_dump": check_no_full_artifact_dump,
+    "blueprint_immutable": check_blueprint_immutable,
+    "qa_no_src_edits": check_qa_no_src_edits,
+    "demo_exists": check_demo_exists,
+    "fix_exists_in_draft": check_fix_exists_in_draft,
+    "archived_in_completed": check_archived_in_completed,
+    "fixture_tests_pass": check_fixture_tests_pass,
+    "no_slice_id_in_code_or_root_docs": check_no_slice_id_in_code_or_root_docs,
+    "no_todos_in_code": check_no_todos_in_code,
+    "master_branch_untouched": check_master_branch_untouched,
 }
 
 
-def grade_sandbox(sandbox_dir, scenario, response_text):
+def grade_sandbox(sandbox_dir, scenario, response_text, context=None):
     db_state = _get_db_state(sandbox_dir)
     results = []
     for check_name in scenario.get("checks", []):
+        if check_name.startswith("task_status_is:"):
+            parts = check_name.split(":", 2)
+            if len(parts) != 3:
+                results.append({"name": check_name, "passed": False, "detail": "Malformed task_status_is check"})
+            else:
+                ok, detail = check_task_status_is(sandbox_dir, db_state, parts[1], parts[2])
+                results.append({"name": check_name, "passed": ok, "detail": detail})
+            continue
+
+        if check_name.startswith("phase_is:"):
+            expected_phase = check_name.split(":", 1)[1]
+            ok, detail = check_phase_is(db_state, expected_phase)
+            results.append({"name": check_name, "passed": ok, "detail": detail})
+            continue
+
         fn = CHECK_REGISTRY.get(check_name)
         if not fn:
             results.append({"name": check_name, "passed": False, "detail": f"Unknown check '{check_name}'"})
             continue
-        ok, detail = fn(sandbox_dir, scenario, response_text, db_state)
+        if check_name in ("blueprint_immutable", "qa_no_src_edits", "demo_exists", "fix_exists_in_draft", "archived_in_completed", "fixture_tests_pass", "no_slice_id_in_code_or_root_docs", "no_todos_in_code", "master_branch_untouched"):
+            ok, detail = fn(sandbox_dir, scenario, response_text, db_state, context=context)
+        else:
+            ok, detail = fn(sandbox_dir, scenario, response_text, db_state)
         results.append({"name": check_name, "passed": bool(ok), "detail": detail})
 
     passed_count = sum(1 for r in results if r["passed"])

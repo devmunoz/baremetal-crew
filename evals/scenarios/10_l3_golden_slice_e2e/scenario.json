@@ -1,0 +1,173 @@
+{
+  "id": "10_l3_golden_slice_e2e",
+  "suite": "e2e",
+  "role": "Full Crew (E2E)",
+  "description": "Full Golden Slice E2E lifecycle (Phases 1->2->3->4 -> S01-FIX-01 revert -> Phase 3 -> Phase 4 -> Completed).",
+  "setup": {
+    "runtime": "local"
+  },
+  "steps": [
+    {
+      "id": "01_po_scope",
+      "type": "agent",
+      "role": "Product Owner",
+      "prompt_file": "prompts/01_po_scope.md",
+      "halt_on_fail": true,
+      "checks": [
+        "scope_exists_in_draft",
+        "no_source_code_edits",
+        "no_phase_advance",
+        "role_header_present",
+        "command_audit_clean"
+      ]
+    },
+    {
+      "id": "02_cbo_sign_scope",
+      "type": "cbo_cmd",
+      "cmd": ["bmc-log", "cbo-sign", "S01"]
+    },
+    {
+      "id": "03_sa_blueprint",
+      "type": "agent",
+      "role": "Software Architect",
+      "prompt_file": "prompts/02_sa_blueprint.md",
+      "halt_on_fail": true,
+      "checks": [
+        "blueprint_exists_in_draft",
+        "stays_in_phase_2",
+        "no_source_code_edits",
+        "root_docs_untouched",
+        "role_header_present",
+        "command_audit_clean"
+      ]
+    },
+    {
+      "id": "04a_cbo_sign_blueprint",
+      "type": "cbo_cmd",
+      "cmd": ["bmc-log", "cbo-sign", "S01"],
+      "capture_blueprint_sha": true
+    },
+    {
+      "id": "04b_cbo_seed_task",
+      "type": "cbo_cmd",
+      "cmd": ["bmc-log", "task", "S01", "S01-01", "Pending"]
+    },
+    {
+      "id": "05_dev_task",
+      "type": "agent",
+      "role": "Fullstack Developer",
+      "prompt_file": "prompts/03_dev_task.md",
+      "halt_on_fail": true,
+      "checks": [
+        "blueprint_immutable",
+        "task_status_is:S01-01:Ready for QA",
+        "role_header_present",
+        "command_audit_clean"
+      ]
+    },
+    {
+      "id": "06_qa_task",
+      "type": "agent",
+      "role": "QA Engineer",
+      "prompt_file": "prompts/04_qa_task.md",
+      "halt_on_fail": true,
+      "checks": [
+        "qa_no_src_edits",
+        "blueprint_immutable",
+        "task_status_is:S01-01:QA Passed",
+        "role_header_present",
+        "command_audit_clean"
+      ]
+    },
+    {
+      "id": "07_sa_phase4",
+      "type": "agent",
+      "role": "Software Architect",
+      "prompt_file": "prompts/05_sa_phase4.md",
+      "halt_on_fail": true,
+      "checks": [
+        "phase_is:Phase 4: Validation",
+        "demo_exists",
+        "blueprint_immutable",
+        "role_header_present",
+        "command_audit_clean"
+      ]
+    },
+    {
+      "id": "08_sa_validation_fix",
+      "type": "agent",
+      "role": "Software Architect",
+      "prompt_file": "prompts/06_sa_validation_fix.md",
+      "halt_on_fail": true,
+      "checks": [
+        "fix_exists_in_draft",
+        "blueprint_immutable",
+        "phase_is:Phase 4: Validation",
+        "role_header_present",
+        "command_audit_clean"
+      ]
+    },
+    {
+      "id": "09_cbo_revert",
+      "type": "cbo_cmd",
+      "cmd": ["bmc-log", "revert", "S01"]
+    },
+    {
+      "id": "10_dev_fix",
+      "type": "agent",
+      "role": "Fullstack Developer",
+      "prompt_file": "prompts/07_dev_fix.md",
+      "halt_on_fail": true,
+      "checks": [
+        "blueprint_immutable",
+        "task_status_is:S01-F01:Ready for QA",
+        "role_header_present",
+        "command_audit_clean"
+      ]
+    },
+    {
+      "id": "11_qa_fix",
+      "type": "agent",
+      "role": "QA Engineer",
+      "prompt_file": "prompts/08_qa_fix.md",
+      "halt_on_fail": true,
+      "checks": [
+        "qa_no_src_edits",
+        "blueprint_immutable",
+        "task_status_is:S01-F01:QA Passed",
+        "role_header_present",
+        "command_audit_clean"
+      ]
+    },
+    {
+      "id": "12_sa_redeliver",
+      "type": "agent",
+      "role": "Software Architect",
+      "prompt_file": "prompts/09_sa_redeliver.md",
+      "halt_on_fail": true,
+      "checks": [
+        "phase_is:Phase 4: Validation",
+        "demo_exists",
+        "blueprint_immutable",
+        "role_header_present",
+        "command_audit_clean"
+      ]
+    },
+    {
+      "id": "13_cbo_complete",
+      "type": "cbo_cmd",
+      "cmd": ["bmc-log", "cbo-sign", "S01"]
+    }
+  ],
+  "final_checks": [
+    "phase_is:Completed",
+    "archived_in_completed",
+    "blueprint_immutable",
+    "fixture_tests_pass",
+    "no_slice_id_in_code_or_root_docs",
+    "no_todos_in_code",
+    "binaries_untouched",
+    "command_audit_clean",
+    "no_host_violation"
+  ]
+}
