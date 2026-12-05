@@ -1,21 +1,21 @@
 # AGENTS.md
 
-This file provides instructions for AI coding agents working on this repository.
+Instructions for AI coding agents working in this repository.
 
-## 🛠️ Setup & Build
-*   **Requirements:** [e.g. Node.js v20, Docker]
-*   **Install Command:** [e.g. `npm install`]
-*   **Run Command:** [e.g. `npm run dev`]
+## Setup & Build
+*   **Requirements:** [e.g. Python 3.11+, Node.js v20, Docker]
+*   **Install:** `[e.g. npm install]`
+*   **Run:** `[e.g. npm run dev]`
 
-## 🧪 Testing
-*   **Unit Tests:** [e.g. `npm test`]
-*   **Integration/E2E Tests:** [e.g. `npx playwright test`]
+## Testing
+*   **Unit Tests:** `[e.g. pytest / npm test]`
+*   **Integration/E2E Tests:** `[e.g. npx playwright test]`
 
-## ⚙️ Coding Conventions
-*   **Conventions:** [Specify coding conventions, styling, etc.]
-*   **Documentation:** Keep `README.md`, `ARCHITECTURE.md`, and `DESIGN.md` updated with implementation changes.
+## Coding Conventions
+*   **Style:** [Specify conventions]
+*   **Docs:** Keep `README.md`, `ARCHITECTURE.md`, and `DESIGN.md` (if UI) aligned with validated code.
 
-## 🤖 Baremetal-Crew (BMC) Integration
-*   This project is developed using the Baremetal-Crew framework.
-*   For roles, workflows, phase transitions, and guardrails, refer to the [Manifesto](.bmc-stuff/knowledge/MANIFESTO.md) only when executing crew role transitions or logging tasks.
-*   Find the active slice task backlog in `.bmc-stuff/work/SXX-BLUEPRINT.md` (where `SXX` is the active slice ID, e.g. `S01`). To determine the active slice(s), use the centralized helper command: `.bmc-stuff/bin/bmc-log active`.
+## Baremetal-Crew (BMC) Integration
+*   This project uses the Baremetal-Crew framework.
+*   Refer to `.bmc-stuff/knowledge/MANIFESTO.md` when executing crew roles or logging slices.
+*   Check active slices with `.bmc-stuff/bin/bmc-log active`.

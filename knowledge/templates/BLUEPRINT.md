@@ -1,28 +1,27 @@
 # [SLICE-ID] BLUEPRINT AND BACKLOG: [Slice Name]
 
 ## 1. Slice Architecture
-- **Status:** [Draft / Signed]
-- **Dependencies / Blockers:** [None / List of UNRESOLVED Slice IDs (e.g., S01)]
-- **Directory Structure (Monolith):**
-  - Directories created or modified in this slice.
-- **Database (Schema and Changes):**
+- **Status:** Draft
+- **Dependencies / Blockers:** None
+- **Recommended Skills:** None
+- **Directory Structure:**
+  - Directories/files created or modified in this slice.
+- **Database / Data Model:**
   ```sql
-  -- SQL statements or schema modified
+  -- Schema changes if applicable
   ```
-- **API Endpoints / Server Routes:**
-  - `[METHOD] /route/endpoint` -> Input: `JSON` / Output: `JSON` + HTTP Code.
-- **Required Skills:**
-  - `.agents/skills/[skill-name]`
+- **Interfaces / Endpoints:**
+  - `[METHOD] /route/endpoint` -> Input / Output + status codes (or CLI/module interface).
 
 ## 2. Atomic Task Backlog
+> Note: Task statuses and ping-pong counters are tracked exclusively in `.bmc-stuff/crew.db` via `bmc-log`. This document stays immutable once signed.
+
 ### Task ID: [SXX-01] - [Module]
-- **Description:** Exactly what needs to be done.
+- **Description:** Exact scope of the task.
 - **Expected Input:** Starting code, mocks, or data.
-- **Expected Outcome:** State of system/code upon completion.
-- **Dev Criteria (Code and Unit/Integration Tests):**
-  - [ ] Implementation of logic in `path/file.js`.
-  - [ ] Unit test in `tests/file.test.js`.
+- **Expected Outcome:** Target state upon completion.
+- **Dev Criteria (Code + Unit/Integration Tests):**
+  - [ ] Implementation in `path/to/file`.
+  - [ ] Unit/integration tests in `tests/test_file`.
 - **QA Criteria (E2E/Integration Tests):**
-  - [ ] Automated E2E test in `tests/e2e/flow.spec.js`.
-- **Status:** [Pending / In Development / Ready for QA / QA Passed / Blocked]
-- **Ping-Pong Count:** 0 / 3
+  - [ ] Automated E2E/integration test verifying the flow.

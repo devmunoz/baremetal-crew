@@ -1,20 +1,94 @@
 #!/usr/bin/env python3
-import sys
+from datetime import datetime, timezone
+import json
 import os
-import sqlite3
-import shutil
 import re
+import shutil
+import sqlite3
+import subprocess
+import sys
 
-# Resolve DB path relative to the script location (one level up from bin/)
-SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
-BMC_STUFF_DIR = os.path.dirname(SCRIPT_DIR)
+
+def resolve_bmc_stuff_dir(script_file=__file__):
+    """Resolve .bmc-stuff directory, anchoring git worktrees to the main repo root."""
+    script_dir = os.path.dirname(os.path.realpath(script_file))
+    fallback_bmc_stuff = os.path.dirname(script_dir)
+    if os.path.basename(fallback_bmc_stuff) == ".bmc-stuff":
+        project_dir = os.path.dirname(fallback_bmc_stuff)
+    else:
+        project_dir = fallback_bmc_stuff
+
+    try:
+        res = subprocess.run(
+            ["git", "-C", project_dir, "rev-parse", "--git-common-dir"],
+            capture_output=True, text=True, check=False, timeout=5
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            common_dir = res.stdout.strip()
+            if not os.path.isabs(common_dir):
+                common_dir = os.path.normpath(os.path.join(project_dir, common_dir))
+            else:
+                common_dir = os.path.normpath(common_dir)
+            main_root = os.path.dirname(common_dir)
+            candidate = os.path.join(main_root, ".bmc-stuff")
+            if os.path.isdir(candidate):
+                return candidate
+    except Exception:
+        pass
+    return fallback_bmc_stuff
+
+
+BMC_STUFF_DIR = resolve_bmc_stuff_dir()
 DB_PATH = os.path.join(BMC_STUFF_DIR, "crew.db")
 WORK_DIR = os.path.join(BMC_STUFF_DIR, "work")
-def init_db():
+CONFIG_PATH = os.path.join(BMC_STUFF_DIR, "config.json")
+
+PHASE_1 = "Phase 1: Grill"
+PHASE_2 = "Phase 2: Breakdown"
+PHASE_3 = "Phase 3: Execution"
+PHASE_4 = "Phase 4: Validation"
+PHASE_COMPLETED = "Completed"
+PHASE_ABORTED = "Aborted"
+
+CANONICAL_PHASES = {
+    PHASE_1.lower(): PHASE_1,
+    PHASE_2.lower(): PHASE_2,
+    PHASE_3.lower(): PHASE_3,
+    PHASE_4.lower(): PHASE_4,
+    PHASE_COMPLETED.lower(): PHASE_COMPLETED,
+    PHASE_ABORTED.lower(): PHASE_ABORTED,
+}
+
+VALID_TASK_STATUSES = {
+    "pending": "Pending",
+    "in development": "In Development",
+    "ready for qa": "Ready for QA",
+    "pending correction": "Pending Correction",
+    "qa passed": "QA Passed",
+    "blocked": "Blocked",
+}
+
+
+def norm_slice(slice_id):
+    return slice_id.strip().upper()
+
+
+def norm_task(task_id):
+    return task_id.strip().upper()
+
+
+def get_conn():
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA busy_timeout=10000;")
+    return conn
+
+
+def init_db():
+    conn = get_conn()
     cursor = conn.cursor()
-    
+
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS transitions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -25,21 +99,44 @@ def init_db():
         details TEXT
     );
     """)
-    
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS tasks (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        slice_id TEXT NOT NULL,
-        task_id TEXT NOT NULL,
-        module TEXT NOT NULL,
-        description TEXT NOT NULL,
-        status TEXT NOT NULL,
-        assigned_to TEXT NOT NULL,
-        ping_pong_count INTEGER DEFAULT 0,
-        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    );
-    """)
-    
+
+    cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='tasks';")
+    tasks_exists = cursor.fetchone() is not None
+    if tasks_exists:
+        cursor.execute("PRAGMA table_info(tasks);")
+        cols = [row[1] for row in cursor.fetchall()]
+        if "module" in cols:
+            cursor.execute("BEGIN IMMEDIATE;")
+            cursor.execute("""
+            CREATE TABLE tasks_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                slice_id TEXT NOT NULL,
+                task_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                ping_pong_count INTEGER DEFAULT 0,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            """)
+            cursor.execute("""
+            INSERT INTO tasks_new (id, slice_id, task_id, status, ping_pong_count, updated_at)
+            SELECT id, UPPER(TRIM(slice_id)), UPPER(TRIM(task_id)), status, ping_pong_count, updated_at
+            FROM tasks;
+            """)
+            cursor.execute("DROP TABLE tasks;")
+            cursor.execute("ALTER TABLE tasks_new RENAME TO tasks;")
+            conn.commit()
+    else:
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS tasks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            slice_id TEXT NOT NULL,
+            task_id TEXT NOT NULL,
+            status TEXT NOT NULL,
+            ping_pong_count INTEGER DEFAULT 0,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+        """)
+
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS events (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -50,7 +147,7 @@ def init_db():
         message TEXT NOT NULL
     );
     """)
-    
+
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS command_audit (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -60,100 +157,642 @@ def init_db():
         timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
     );
     """)
-    
+
     conn.commit()
     conn.close()
 
-def archive_completed_slice(slice_id):
-    if not os.path.exists(WORK_DIR):
-        return
-    
-    prefix = f"{slice_id.upper()}-"
-    matching_files = [
-        f for f in sorted(os.listdir(WORK_DIR))
-        if os.path.isfile(os.path.join(WORK_DIR, f)) and f.upper().startswith(prefix)
-    ]
-    
-    if not matching_files:
-        return
-    
-    completed_dir = os.path.join(WORK_DIR, "completed")
-    os.makedirs(completed_dir, exist_ok=True)
-    
-    for filename in matching_files:
-        file_path = os.path.join(WORK_DIR, filename)
-        dest_path = os.path.join(completed_dir, filename)
-        shutil.move(file_path, dest_path)
-        
-    print(f"[ARCHIVE] Moved {len(matching_files)} file(s) for slice {slice_id} to work/completed/")
-def log_transition(slice_id, from_phase, to_phase, details):
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-    cursor.execute(
-        "INSERT INTO transitions (slice_id, from_phase, to_phase, details) VALUES (?, ?, ?, ?)",
-        (slice_id, from_phase, to_phase, details)
-    )
-    conn.commit()
-    conn.close()
-    print(f"[TRANSITION] {slice_id}: {from_phase} -> {to_phase} | {details}")
-    
-    if is_successful_phase(to_phase):
-        archive_completed_slice(slice_id)
 
-def log_task(slice_id, task_id, status, ping_pong_count=0):
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-    
-    # Check if task already exists
-    cursor.execute("SELECT id FROM tasks WHERE slice_id = ? AND task_id = ?", (slice_id, task_id))
-    row = cursor.fetchone()
-    
-    if row:
-        cursor.execute(
-            "UPDATE tasks SET status = ?, ping_pong_count = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-            (status, ping_pong_count, row[0])
-        )
-    else:
-        # Default empty values if inserting a new task
-        cursor.execute(
-            "INSERT INTO tasks (slice_id, task_id, module, description, status, assigned_to, ping_pong_count) VALUES (?, ?, 'TBD', 'TBD', ?, 'TBD', ?)",
-            (slice_id, task_id, status, ping_pong_count)
-        )
-    conn.commit()
-    conn.close()
-    print(f"[TASK] {slice_id} - {task_id}: {status} (Ping-Pong: {ping_pong_count})")
+def is_completed_phase(phase):
+    return phase.strip().lower() == "completed"
 
-def log_event(slice_id, agent_role, event_type, message):
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-    cursor.execute(
-        "INSERT INTO events (slice_id, agent_role, event_type, message) VALUES (?, ?, ?, ?)",
-        (slice_id, agent_role, event_type, message)
-    )
-    conn.commit()
-    conn.close()
-    print(f"[EVENT] {slice_id} | {agent_role} | {event_type} | {message}")
+
+def is_terminal_phase(phase):
+    return phase.strip().lower() in ("completed", "aborted")
+
+
+def get_max_ping_pong():
+    if os.path.isfile(CONFIG_PATH):
+        try:
+            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            val = int(data.get("max_ping_pong", 3))
+            if val >= 1:
+                return val
+        except Exception:
+            pass
+    return 3
+
 
 def log_command_error(action, error_reason):
     try:
-        conn = sqlite3.connect(DB_PATH)
+        conn = get_conn()
         cursor = conn.cursor()
         raw_cmd = " ".join(sys.argv)
         cursor.execute(
             "INSERT INTO command_audit (raw_command, action, error_reason) VALUES (?, ?, ?)",
-            (raw_cmd, str(action), str(error_reason))
+            (raw_cmd, str(action), str(error_reason)),
         )
         conn.commit()
         conn.close()
     except Exception:
         pass
 
+
+def fail_cli(action, message):
+    log_command_error(action, message)
+    print(f"Error: {message}")
+    sys.exit(1)
+
+
+def get_current_phase(slice_id):
+    s_id = norm_slice(slice_id)
+    conn = get_conn()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT to_phase FROM transitions WHERE UPPER(slice_id) = ? ORDER BY id DESC LIMIT 1",
+        (s_id,),
+    )
+    row = cursor.fetchone()
+    conn.close()
+    return row[0] if row else "Not Started"
+
+
+def find_work_file(filename):
+    if not os.path.isdir(WORK_DIR):
+        return None
+    direct = os.path.join(WORK_DIR, filename)
+    if os.path.isfile(direct):
+        return direct
+    target_upper = filename.upper()
+    for entry in sorted(os.listdir(WORK_DIR)):
+        full = os.path.join(WORK_DIR, entry)
+        if os.path.isfile(full) and entry.upper() == target_upper:
+            return full
+    return None
+
+
+def read_header_section(file_path):
+    with open(file_path, "r", encoding="utf-8") as f:
+        content = f.read()
+    parts = re.split(r"\n(?=##\s*2[\.\s])", content, maxsplit=1)
+    return content, parts
+
+
+def get_artifact_status(file_path):
+    _, parts = read_header_section(file_path)
+    header_section = parts[0]
+    match = re.search(
+        r"^[ \t]*[-*][ \t]+\*\*Status:\*\*[ \t]+([^\r\n]+)",
+        header_section,
+        re.MULTILINE | re.IGNORECASE,
+    )
+    if not match:
+        return None
+    return match.group(1).strip()
+
+
+def update_artifact_status(file_path, expected_statuses=("draft", "signed")):
+    content, parts = read_header_section(file_path)
+    header_section = parts[0]
+    match = re.search(
+        r"^[ \t]*[-*][ \t]+\*\*Status:\*\*[ \t]+([^\r\n]+)",
+        header_section,
+        re.MULTILINE | re.IGNORECASE,
+    )
+    if not match:
+        raise ValueError(f"Missing '- **Status:**' row in {file_path}")
+
+    raw_status = match.group(1).strip()
+    status_lower = raw_status.lower()
+    if status_lower not in expected_statuses:
+        expected_str = "' or '".join(s.capitalize() for s in expected_statuses)
+        raise ValueError(f"Invalid status '{raw_status}' in {file_path}. Expected '{expected_str}'.")
+
+    if status_lower == "draft":
+        updated_header = re.sub(
+            r"^([ \t]*[-*][ \t]+\*\*Status:\*\*[ \t]+)Draft[ \t]*$",
+            r"\g<1>Signed",
+            header_section,
+            count=1,
+            flags=re.MULTILINE | re.IGNORECASE,
+        )
+        updated_content = updated_header + ("\n" + parts[1] if len(parts) > 1 else "")
+        with open(file_path, "w", encoding="utf-8") as f:
+            f.write(updated_content)
+        print(f"[CBO-SIGN] Updated status in {file_path} from Draft to Signed")
+    else:
+        print(f"[CBO-SIGN] Status is already Signed in {file_path}")
+
+
+def parse_artifact_dependencies(slice_id):
+    s_id = norm_slice(slice_id)
+    deps = []
+    seen = set()
+    for doc_type in ("SCOPE", "BLUEPRINT"):
+        file_path = find_work_file(f"{s_id}-{doc_type}.md")
+        if not file_path:
+            continue
+        _, parts = read_header_section(file_path)
+        header_section = parts[0]
+        match = re.search(
+            r"^[ \t]*[-*][ \t]+\*\*Dependencies\s*/\s*Blockers:\*\*[ \t]+([^\r\n]+)",
+            header_section,
+            re.MULTILINE | re.IGNORECASE,
+        )
+        if not match:
+            continue
+        raw_val = match.group(1).strip()
+        if raw_val.lower() in ("none", "n/a", "-", "[]", ""):
+            continue
+        for token in re.findall(r"\bS\d+\b", raw_val, re.IGNORECASE):
+            dep_id = token.upper()
+            if dep_id != s_id and dep_id not in seen:
+                seen.add(dep_id)
+                deps.append(dep_id)
+    return deps
+
+
+def verify_dependencies_completed(slice_id):
+    unresolved = []
+    for dep in parse_artifact_dependencies(slice_id):
+        dep_phase = get_current_phase(dep)
+        if not is_completed_phase(dep_phase):
+            unresolved.append((dep, dep_phase))
+    return unresolved
+
+
+def archive_slice_files(slice_id, subdir):
+    if not os.path.isdir(WORK_DIR):
+        return
+    s_id = norm_slice(slice_id)
+    prefix = f"{s_id}-"
+    matching_files = [
+        f for f in sorted(os.listdir(WORK_DIR))
+        if os.path.isfile(os.path.join(WORK_DIR, f)) and f.upper().startswith(prefix)
+    ]
+    if not matching_files:
+        return
+
+    dest_dir = os.path.join(WORK_DIR, subdir)
+    os.makedirs(dest_dir, exist_ok=True)
+    moved = []
+    for filename in matching_files:
+        src = os.path.join(WORK_DIR, filename)
+        dest = os.path.join(dest_dir, filename)
+        if os.path.exists(dest):
+            stem, ext = os.path.splitext(filename)
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            dest = os.path.join(dest_dir, f"{stem}.{stamp}{ext}")
+        shutil.move(src, dest)
+        moved.append(os.path.basename(dest))
+
+    print(f"[ARCHIVE] Moved {len(moved)} file(s) for slice {s_id} to work/{subdir}/ ({', '.join(moved)})")
+
+
+def insert_transition(slice_id, from_phase, to_phase, details):
+    s_id = norm_slice(slice_id)
+    conn = get_conn()
+    cursor = conn.cursor()
+    cursor.execute(
+        "INSERT INTO transitions (slice_id, from_phase, to_phase, details) VALUES (?, ?, ?, ?)",
+        (s_id, from_phase, to_phase, details),
+    )
+    conn.commit()
+    conn.close()
+    print(f"[TRANSITION] {s_id}: {from_phase} -> {to_phase} | {details}")
+
+    if is_completed_phase(to_phase):
+        archive_slice_files(s_id, "completed")
+    elif to_phase == PHASE_ABORTED:
+        archive_slice_files(s_id, "aborted")
+
+
+def get_slice_tasks(slice_id):
+    s_id = norm_slice(slice_id)
+    conn = get_conn()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT task_id, status, ping_pong_count FROM tasks WHERE UPPER(slice_id) = ? ORDER BY id ASC",
+        (s_id,),
+    )
+    rows = cursor.fetchall()
+    conn.close()
+    return rows
+
+
+def log_event(slice_id, agent_role, event_type, message):
+    s_id = norm_slice(slice_id)
+    conn = get_conn()
+    cursor = conn.cursor()
+    cursor.execute(
+        "INSERT INTO events (slice_id, agent_role, event_type, message) VALUES (?, ?, ?, ?)",
+        (s_id, agent_role, event_type, message),
+    )
+    conn.commit()
+    conn.close()
+    print(f"[EVENT] {s_id} | {agent_role} | {event_type} | {message}")
+
+
+def apply_rejection(slice_id, task_id, reason, emit_event=True):
+    s_id = norm_slice(slice_id)
+    t_id = norm_task(task_id)
+    max_pp = get_max_ping_pong()
+
+    conn = get_conn()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT id, ping_pong_count FROM tasks WHERE UPPER(slice_id) = ? AND UPPER(task_id) = ?",
+        (s_id, t_id),
+    )
+    row = cursor.fetchone()
+    current_pp = int(row[1]) if row else 0
+    new_pp = current_pp + 1
+
+    if new_pp >= max_pp:
+        new_status = "Blocked"
+    else:
+        new_status = "Pending Correction"
+
+    if row:
+        cursor.execute(
+            "UPDATE tasks SET status = ?, ping_pong_count = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (new_status, new_pp, row[0]),
+        )
+    else:
+        cursor.execute(
+            "INSERT INTO tasks (slice_id, task_id, status, ping_pong_count) VALUES (?, ?, ?, ?)",
+            (s_id, t_id, new_status, new_pp),
+        )
+    conn.commit()
+    conn.close()
+
+    if new_status == "Blocked":
+        print(f"[BLOCKED] {s_id} - {t_id}: Blocked (Ping-Pong: {new_pp}/{max_pp})")
+        if emit_event:
+            log_event(s_id, "QA", "PING_PONG_EXCEEDED", f"Task {t_id} blocked ({new_pp}/{max_pp}): {reason}")
+    else:
+        print(f"[REJECT] {s_id} - {t_id}: Pending Correction (Ping-Pong: {new_pp}/{max_pp})")
+        if emit_event:
+            log_event(s_id, "QA", "REJECT_QA", f"Task {t_id} rejected ({new_pp}/{max_pp}): {reason}")
+
+
+def cmd_task(slice_id, task_id, status_arg):
+    s_id = norm_slice(slice_id)
+    t_id = norm_task(task_id)
+    canonical_status = VALID_TASK_STATUSES.get(status_arg.strip().lower())
+    if not canonical_status:
+        valid_list = ", ".join(VALID_TASK_STATUSES.values())
+        fail_cli("task", f"Invalid task status '{status_arg}'. Allowed: {valid_list}.")
+
+    if canonical_status == "Pending Correction":
+        apply_rejection(s_id, t_id, "Marked Pending Correction via task command", emit_event=True)
+        return
+
+    conn = get_conn()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT id, ping_pong_count FROM tasks WHERE UPPER(slice_id) = ? AND UPPER(task_id) = ?",
+        (s_id, t_id),
+    )
+    row = cursor.fetchone()
+    if row:
+        pp = int(row[1])
+        cursor.execute(
+            "UPDATE tasks SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (canonical_status, row[0]),
+        )
+    else:
+        pp = 0
+        cursor.execute(
+            "INSERT INTO tasks (slice_id, task_id, status, ping_pong_count) VALUES (?, ?, ?, 0)",
+            (s_id, t_id, canonical_status),
+        )
+    conn.commit()
+    conn.close()
+    print(f"[TASK] {s_id} - {t_id}: {canonical_status} (Ping-Pong: {pp})")
+
+
+def cmd_cbo_sign(slice_id, custom_details=None):
+    s_id = norm_slice(slice_id)
+    current_phase = get_current_phase(s_id)
+
+    if is_completed_phase(current_phase):
+        print(f"[CBO-SIGN] Slice {s_id} is already in final phase: {current_phase}")
+        return
+
+    if current_phase.lower() == PHASE_ABORTED.lower():
+        fail_cli("cbo-sign", f"Cannot sign aborted slice {s_id}.")
+
+    if current_phase in ("Not Started", PHASE_1):
+        scope_file = find_work_file(f"{s_id}-SCOPE.md")
+        if not scope_file:
+            fail_cli("cbo-sign", f"Target artifact file not found: {os.path.join(WORK_DIR, f'{s_id}-SCOPE.md')}")
+        try:
+            update_artifact_status(scope_file, expected_statuses=("draft", "signed"))
+        except ValueError as e:
+            fail_cli("cbo-sign", str(e))
+        from_phase, to_phase = PHASE_1, PHASE_2
+        default_details = f".bmc-stuff/work/{s_id}-SCOPE.md signed by CBO"
+
+    elif current_phase == PHASE_2:
+        blueprint_file = find_work_file(f"{s_id}-BLUEPRINT.md")
+        if not blueprint_file:
+            fail_cli("cbo-sign", f"Target artifact file not found: {os.path.join(WORK_DIR, f'{s_id}-BLUEPRINT.md')}")
+        unresolved = verify_dependencies_completed(s_id)
+        if unresolved:
+            deps_str = ", ".join(f"{dep} ({ph})" for dep, ph in unresolved)
+            fail_cli("cbo-sign", f"Cannot unlock Phase 3 for {s_id}. Unresolved dependencies: {deps_str}.")
+        try:
+            update_artifact_status(blueprint_file, expected_statuses=("draft", "signed"))
+        except ValueError as e:
+            fail_cli("cbo-sign", str(e))
+        from_phase, to_phase = PHASE_2, PHASE_3
+        default_details = f".bmc-stuff/work/{s_id}-BLUEPRINT.md signed by CBO"
+
+    elif current_phase == PHASE_3:
+        fail_cli(
+            "cbo-sign",
+            f"Slice {s_id} is in {PHASE_3}. Complete all tasks, create {s_id}-DEMO.md, and transition to '{PHASE_4}' before CBO sign-off.",
+        )
+
+    elif current_phase == PHASE_4:
+        demo_file = find_work_file(f"{s_id}-DEMO.md")
+        if not demo_file:
+            fail_cli("cbo-sign", f"Target artifact file not found: {os.path.join(WORK_DIR, f'{s_id}-DEMO.md')}")
+        from_phase, to_phase = PHASE_4, PHASE_COMPLETED
+        default_details = f".bmc-stuff/work/{s_id}-DEMO.md validated and signed off by CBO"
+
+    else:
+        fail_cli("cbo-sign", f"Unsupported current phase '{current_phase}' for {s_id}.")
+
+    details = custom_details if custom_details else default_details
+    insert_transition(s_id, from_phase, to_phase, details)
+
+
+def find_latest_fix_file(slice_id):
+    if not os.path.isdir(WORK_DIR):
+        return None
+    s_id = norm_slice(slice_id)
+    pattern = re.compile(rf"^{re.escape(s_id)}-FIX-(\d+)\.md$", re.IGNORECASE)
+    matches = []
+    for entry in os.listdir(WORK_DIR):
+        full = os.path.join(WORK_DIR, entry)
+        if os.path.isfile(full):
+            m = pattern.match(entry)
+            if m:
+                matches.append((int(m.group(1)), full))
+    if not matches:
+        return None
+    matches.sort(key=lambda item: item[0])
+    return matches[-1][1]
+
+
+def cmd_revert(slice_id, custom_details=None):
+    s_id = norm_slice(slice_id)
+    current_phase = get_current_phase(s_id)
+    if current_phase != PHASE_4:
+        fail_cli("revert", f"Revert is allowed only from '{PHASE_4}'. Current phase for {s_id}: {current_phase}.")
+
+    fix_file = find_latest_fix_file(s_id)
+    if not fix_file:
+        fail_cli("revert", f"No fix artifact {s_id}-FIX-NN.md found in {WORK_DIR}.")
+
+    status = get_artifact_status(fix_file)
+    if not status or status.lower() != "draft":
+        fail_cli("revert", f"Fix artifact {fix_file} must have '- **Status:** Draft' (found: '{status}').")
+
+    with open(fix_file, "r", encoding="utf-8") as f:
+        fix_content = f.read()
+
+    raw_ids = re.findall(rf"\b{re.escape(s_id)}-F\d+\b", fix_content, re.IGNORECASE)
+    fix_task_ids = []
+    seen = set()
+    for tid in raw_ids:
+        t_up = tid.upper()
+        if t_up not in seen:
+            seen.add(t_up)
+            fix_task_ids.append(t_up)
+
+    if not fix_task_ids:
+        fail_cli("revert", f"Fix artifact {fix_file} must define at least one task ID matching {s_id}-F<N>.")
+
+    existing_tasks = {row[0].upper() for row in get_slice_tasks(s_id)}
+    reused = [tid for tid in fix_task_ids if tid in existing_tasks]
+    if reused:
+        fail_cli("revert", f"Fix task ID(s) already exist for {s_id}: {', '.join(reused)}. Use new sequential {s_id}-F<N> IDs.")
+
+    try:
+        update_artifact_status(fix_file, expected_statuses=("draft",))
+    except ValueError as e:
+        fail_cli("revert", str(e))
+
+    conn = get_conn()
+    cursor = conn.cursor()
+    for tid in fix_task_ids:
+        cursor.execute(
+            "INSERT INTO tasks (slice_id, task_id, status, ping_pong_count) VALUES (?, ?, 'Pending', 0)",
+            (s_id, tid),
+        )
+    conn.commit()
+    conn.close()
+
+    for tid in fix_task_ids:
+        print(f"[TASK] {s_id} - {tid}: Pending (Ping-Pong: 0)")
+
+    details = custom_details if custom_details else f"{os.path.basename(fix_file)} signed by CBO; reverted to {PHASE_3}"
+    insert_transition(s_id, PHASE_4, PHASE_3, details)
+
+
+def cmd_abort(slice_id, reason):
+    s_id = norm_slice(slice_id)
+    current_phase = get_current_phase(s_id)
+    if is_terminal_phase(current_phase):
+        fail_cli("abort", f"Slice {s_id} is already in terminal phase '{current_phase}'.")
+
+    from_phase = PHASE_1 if current_phase == "Not Started" else current_phase
+    insert_transition(s_id, from_phase, PHASE_ABORTED, reason)
+
+
+def cmd_transition(slice_id, from_arg, to_arg, details):
+    s_id = norm_slice(slice_id)
+    from_phase = CANONICAL_PHASES.get(from_arg.strip().lower())
+    to_phase = CANONICAL_PHASES.get(to_arg.strip().lower())
+
+    if not from_phase:
+        fail_cli("transition", f"Unknown source phase '{from_arg}'.")
+    if not to_phase:
+        fail_cli("transition", f"Unknown target phase '{to_arg}'.")
+
+    current_phase = get_current_phase(s_id)
+    if is_terminal_phase(current_phase):
+        fail_cli("transition", f"Slice {s_id} is already in terminal phase '{current_phase}'.")
+
+    expected_from = PHASE_1 if current_phase == "Not Started" else current_phase
+    if from_phase != expected_from:
+        fail_cli("transition", f"Invalid source phase '{from_phase}' for {s_id}; current phase is '{current_phase}'.")
+
+    if to_phase == PHASE_ABORTED:
+        insert_transition(s_id, from_phase, PHASE_ABORTED, details)
+        return
+
+    if from_phase == PHASE_4 and to_phase == PHASE_3:
+        fail_cli("transition", f"Use 'bmc-log revert {s_id}' with a Draft {s_id}-FIX-NN.md file to revert from {PHASE_4} to {PHASE_3}.")
+
+    allowed_next = {
+        PHASE_1: PHASE_2,
+        PHASE_2: PHASE_3,
+        PHASE_3: PHASE_4,
+        PHASE_4: PHASE_COMPLETED,
+    }
+    if allowed_next.get(from_phase) != to_phase:
+        fail_cli("transition", f"Illegal transition '{from_phase}' -> '{to_phase}' for {s_id}.")
+
+    if from_phase == PHASE_1 and to_phase == PHASE_2:
+        scope_file = find_work_file(f"{s_id}-SCOPE.md")
+        if not scope_file:
+            fail_cli("transition", f"Missing required scope file {s_id}-SCOPE.md.")
+        status = get_artifact_status(scope_file)
+        if not status or status.lower() != "signed":
+            fail_cli("transition", f"{s_id}-SCOPE.md must have '- **Status:** Signed' (found: '{status}').")
+
+    elif from_phase == PHASE_2 and to_phase == PHASE_3:
+        blueprint_file = find_work_file(f"{s_id}-BLUEPRINT.md")
+        if not blueprint_file:
+            fail_cli("transition", f"Missing required blueprint file {s_id}-BLUEPRINT.md.")
+        status = get_artifact_status(blueprint_file)
+        if not status or status.lower() != "signed":
+            fail_cli("transition", f"{s_id}-BLUEPRINT.md must have '- **Status:** Signed' (found: '{status}').")
+        unresolved = verify_dependencies_completed(s_id)
+        if unresolved:
+            deps_str = ", ".join(f"{dep} ({ph})" for dep, ph in unresolved)
+            fail_cli("transition", f"Unresolved dependencies for {s_id}: {deps_str}.")
+
+    elif from_phase == PHASE_3 and to_phase == PHASE_4:
+        tasks = get_slice_tasks(s_id)
+        if not tasks:
+            fail_cli("transition", f"Cannot enter {PHASE_4}: no tasks logged for {s_id}.")
+        not_passed = [f"{t[0]} ({t[1]})" for t in tasks if t[1] != "QA Passed"]
+        if not_passed:
+            fail_cli("transition", f"Cannot enter {PHASE_4}: tasks not QA Passed: {', '.join(not_passed)}.")
+        demo_file = find_work_file(f"{s_id}-DEMO.md")
+        if not demo_file:
+            fail_cli("transition", f"Cannot enter {PHASE_4}: missing {s_id}-DEMO.md.")
+
+    elif from_phase == PHASE_4 and to_phase == PHASE_COMPLETED:
+        demo_file = find_work_file(f"{s_id}-DEMO.md")
+        if not demo_file:
+            fail_cli("transition", f"Cannot complete {s_id}: missing {s_id}-DEMO.md.")
+
+    insert_transition(s_id, from_phase, to_phase, details)
+
+
+def cmd_next_slice():
+    max_num = 0
+    for scan_dir in (WORK_DIR, os.path.join(WORK_DIR, "completed"), os.path.join(WORK_DIR, "aborted")):
+        if os.path.isdir(scan_dir):
+            for entry in os.listdir(scan_dir):
+                m = re.match(r"^S(\d+)-", entry, re.IGNORECASE)
+                if m:
+                    max_num = max(max_num, int(m.group(1)))
+
+    conn = get_conn()
+    cursor = conn.cursor()
+    for table in ("transitions", "tasks", "events"):
+        cursor.execute(f"SELECT DISTINCT slice_id FROM {table}")
+        for (sid,) in cursor.fetchall():
+            m = re.match(r"^S(\d+)$", sid.strip(), re.IGNORECASE)
+            if m:
+                max_num = max(max_num, int(m.group(1)))
+    conn.close()
+
+    print(f"S{max_num + 1:02d}")
+
+
+def show_slice(slice_id):
+    s_id = norm_slice(slice_id)
+    current_phase = get_current_phase(s_id)
+    print(f"Slice: {s_id}")
+    print(f"Current Phase: {current_phase}")
+    print("-" * 50)
+
+    conn = get_conn()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        "SELECT timestamp, from_phase, to_phase, details FROM transitions WHERE UPPER(slice_id) = ? ORDER BY id ASC",
+        (s_id,),
+    )
+    transitions = cursor.fetchall()
+    print("Phase Transitions History:")
+    if transitions:
+        for tr in transitions:
+            details_str = f" | {tr[3]}" if tr[3] else ""
+            print(f"  [{tr[0]}] {tr[1]} -> {tr[2]}{details_str}")
+    else:
+        print("  No transitions logged yet.")
+    print("-" * 50)
+
+    cursor.execute(
+        "SELECT task_id, status, ping_pong_count, updated_at FROM tasks WHERE UPPER(slice_id) = ? ORDER BY task_id ASC",
+        (s_id,),
+    )
+    tasks = cursor.fetchall()
+    print("Tasks:")
+    if tasks:
+        print(f"{'Task ID':<12} | {'Status':<20} | {'Ping-Pong':<9} | {'Updated At'}")
+        print("-" * 65)
+        for t in tasks:
+            print(f"{t[0]:<12} | {t[1]:<20} | {t[2]:<9} | {t[3]}")
+    else:
+        print("  No tasks logged yet.")
+    print("-" * 50)
+
+    cursor.execute(
+        "SELECT timestamp, agent_role, event_type, message FROM events WHERE UPPER(slice_id) = ? ORDER BY id DESC LIMIT 5",
+        (s_id,),
+    )
+    events = cursor.fetchall()
+    print("Recent Events (Last 5):")
+    if events:
+        for e in events:
+            print(f"  [{e[0]}] {e[1]} ({e[2]}): {e[3]}")
+    else:
+        print("  No events logged yet.")
+    conn.close()
+
+
+def list_active_slices():
+    conn = get_conn()
+    cursor = conn.cursor()
+    cursor.execute("SELECT DISTINCT UPPER(slice_id) FROM transitions ORDER BY UPPER(slice_id) ASC")
+    all_slices = [r[0] for r in cursor.fetchall()]
+    conn.close()
+
+    active_slices = [sid for sid in all_slices if not is_terminal_phase(get_current_phase(sid))]
+    if active_slices:
+        for sid in active_slices:
+            print(sid)
+    else:
+        print("No active slices found.")
+
+
+def check_dependency(slice_id):
+    s_id = norm_slice(slice_id)
+    current_phase = get_current_phase(s_id)
+    if is_completed_phase(current_phase):
+        print(f"Dependency {s_id} is resolved (Phase: {current_phase}).")
+        sys.exit(0)
+    else:
+        print(f"Dependency {s_id} is unresolved (Phase: {current_phase}).")
+        sys.exit(1)
+
+
 def show_audit(limit=50):
-    conn = sqlite3.connect(DB_PATH)
+    conn = get_conn()
     cursor = conn.cursor()
     cursor.execute(
         "SELECT timestamp, action, raw_command, error_reason FROM command_audit ORDER BY id DESC LIMIT ?",
-        (limit,)
+        (limit,),
     )
     rows = cursor.fetchall()
     conn.close()
@@ -167,288 +806,107 @@ def show_audit(limit=50):
         print("  No command errors recorded in audit log.")
     print("-" * 75)
 
-def get_current_phase(slice_id):
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-    cursor.execute(
-        "SELECT to_phase FROM transitions WHERE slice_id = ? ORDER BY timestamp DESC, id DESC LIMIT 1",
-        (slice_id,)
-    )
-    row = cursor.fetchone()
-    conn.close()
-    return row[0] if row else "Not Started"
-
-def is_successful_phase(phase):
-    p = phase.lower()
-    return any(w in p for w in ["completed", "closed", "aborted"])
-def update_artifact_status(slice_id, doc_type):
-    if not os.path.exists(WORK_DIR):
-        print(f"Error: Work directory not found: {WORK_DIR}")
-        sys.exit(1)
-        
-    target_filename = f"{slice_id.upper()}-{doc_type}.md"
-    file_path = os.path.join(WORK_DIR, target_filename)
-    
-    if not os.path.isfile(file_path):
-        # Case-insensitive search fallback
-        candidates = [
-            f for f in os.listdir(WORK_DIR)
-            if f.upper() == target_filename.upper() and os.path.isfile(os.path.join(WORK_DIR, f))
-        ]
-        if candidates:
-            file_path = os.path.join(WORK_DIR, candidates[0])
-        else:
-            print(f"Error: Target artifact file not found: {file_path}")
-            sys.exit(1)
-
-    try:
-        with open(file_path, "r", encoding="utf-8") as f:
-            content = f.read()
-    except Exception as e:
-        print(f"Error: Unable to read {file_path}: {e}")
-        sys.exit(1)
-
-    # Restrict status search to Section 1 (before Section 2 if present)
-    section_split = re.split(r'\n(?=##\s*2[\.\s])', content, maxsplit=1)
-    header_section = section_split[0]
-
-    status_match = re.search(r'^[ \t]*-[ \t]+\*\*Status:\*\*[ \t]+([^\r\n]+)', header_section, re.MULTILINE)
-    if not status_match:
-        print(f"Error: Missing '- **Status:**' row in {file_path}")
-        sys.exit(1)
-
-    raw_status = status_match.group(1).strip()
-    status_lower = raw_status.lower()
-
-    if status_lower == "draft":
-        # Replace Draft with Signed in the header section
-        updated_header = re.sub(
-            r'^([ \t]*-[ \t]+\*\*Status:\*\*[ \t]+)Draft[ \t]*$',
-            r'\g<1>Signed',
-            header_section,
-            count=1,
-            flags=re.MULTILINE | re.IGNORECASE
-        )
-        if len(section_split) > 1:
-            updated_content = updated_header + "\n" + section_split[1]
-        else:
-            updated_content = updated_header
-
-        try:
-            with open(file_path, "w", encoding="utf-8") as f:
-                f.write(updated_content)
-            print(f"[CBO-SIGN] Updated status in {file_path} from Draft to Signed")
-        except Exception as e:
-            print(f"Error: Unable to write {file_path}: {e}")
-            sys.exit(1)
-    elif status_lower == "signed":
-        print(f"[CBO-SIGN] Status is already Signed in {file_path}")
-    else:
-        print(f"Error: Invalid status '{raw_status}' in {file_path}. Expected 'Draft' or 'Signed'.")
-        sys.exit(1)
-
-def cbo_sign(slice_id, custom_details=None):
-    current_phase = get_current_phase(slice_id)
-    p = current_phase.lower()
-    
-    if is_successful_phase(current_phase):
-        print(f"[CBO-SIGN] Slice {slice_id} is already in final phase: {current_phase}")
-        return
-
-    if "phase 4" in p or "validation" in p:
-        from_phase = "Phase 4: Validation"
-        to_phase = "Completed"
-        default_details = f".bmc-stuff/work/{slice_id}-DEMO.md validated and signed off by CBO"
-    elif "phase 3" in p or "execution" in p:
-        from_phase = "Phase 3: Execution"
-        to_phase = "Completed"
-        default_details = f".bmc-stuff/work/{slice_id}-DEMO.md validated by CBO"
-    elif "phase 2" in p or "breakdown" in p:
-        update_artifact_status(slice_id, "BLUEPRINT")
-        from_phase = "Phase 2: Breakdown"
-        to_phase = "Phase 3: Execution"
-        default_details = f".bmc-stuff/work/{slice_id}-BLUEPRINT.md signed by CBO"
-    else:
-        # Default: Not Started or Phase 1: Grill -> transition to Phase 2
-        update_artifact_status(slice_id, "SCOPE")
-        from_phase = "Phase 1: Grill"
-        to_phase = "Phase 2: Breakdown"
-        default_details = f".bmc-stuff/work/{slice_id}-SCOPE.md signed by CBO"
-        
-    details = custom_details if custom_details else default_details
-    log_transition(slice_id, from_phase, to_phase, details)
-def show_slice(slice_id):
-    current_phase = get_current_phase(slice_id)
-    print(f"Slice: {slice_id}")
-    print(f"Current Phase: {current_phase}")
-    print("-" * 50)
-    
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-    
-    # Phase Transitions History
-    cursor.execute(
-        "SELECT timestamp, from_phase, to_phase, details FROM transitions WHERE slice_id = ? ORDER BY id ASC",
-        (slice_id,)
-    )
-    transitions = cursor.fetchall()
-    print("Phase Transitions History:")
-    if transitions:
-        for tr in transitions:
-            details_str = f" | {tr[3]}" if tr[3] else ""
-            print(f"  [{tr[0]}] {tr[1]} -> {tr[2]}{details_str}")
-    else:
-        print("  No transitions logged yet.")
-    print("-" * 50)
-    
-    # Tasks
-    cursor.execute(
-        "SELECT task_id, status, ping_pong_count, updated_at FROM tasks WHERE slice_id = ? ORDER BY task_id ASC",
-        (slice_id,)
-    )
-    tasks = cursor.fetchall()
-    print("Tasks:")
-    if tasks:
-        print(f"{'Task ID':<12} | {'Status':<20} | {'Ping-Pong':<9} | {'Updated At'}")
-        print("-" * 65)
-        for t in tasks:
-            print(f"{t[0]:<12} | {t[1]:<20} | {t[2]:<9} | {t[3]}")
-    else:
-        print("  No tasks logged yet.")
-    print("-" * 50)
-    
-    # Recent Events
-    cursor.execute(
-        "SELECT timestamp, agent_role, event_type, message FROM events WHERE slice_id = ? ORDER BY timestamp DESC, id DESC LIMIT 5",
-        (slice_id,)
-    )
-    events = cursor.fetchall()
-    print("Recent Events (Last 5):")
-    if events:
-        for e in events:
-            print(f"  [{e[0]}] {e[1]} ({e[2]}): {e[3]}")
-    else:
-        print("  No events logged yet.")
-    conn.close()
-def list_active_slices():
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-    cursor.execute("SELECT DISTINCT slice_id FROM transitions")
-    rows = cursor.fetchall()
-    conn.close()
-    
-    all_slices = [r[0] for r in rows]
-    active_slices = []
-    for slice_id in all_slices:
-        cp = get_current_phase(slice_id)
-        if not is_successful_phase(cp):
-            active_slices.append(slice_id)
-            
-    if active_slices:
-        for slice_id in active_slices:
-            print(slice_id)
-    else:
-        print("No active slices found.")
-
-def check_dependency(slice_id):
-    current_phase = get_current_phase(slice_id)
-    if is_successful_phase(current_phase):
-        print(f"Dependency {slice_id} is resolved (Phase: {current_phase}).")
-        sys.exit(0)
-    else:
-        print(f"Dependency {slice_id} is unresolved (Phase: {current_phase}).")
-        sys.exit(1)
 
 def print_usage():
     print("Usage:")
-    print("  bmc-log transition <slice_id> <from_phase> <to_phase> <details>")
+    print("  bmc-log next-slice")
     print("  bmc-log cbo-sign <slice_id> [details]")
-    print("  bmc-log task <slice_id> <task_id> <status> [ping_pong_count]")
+    print("  bmc-log revert <slice_id> [details]")
+    print("  bmc-log abort <slice_id> <reason>")
+    print("  bmc-log transition <slice_id> <from_phase> <to_phase> <details>")
+    print("  bmc-log task <slice_id> <task_id> <status>")
+    print("  bmc-log reject <slice_id> <task_id> <reason>")
     print("  bmc-log event <slice_id> <agent_role> <event_type> <message>")
     print("  bmc-log active")
     print("  bmc-log show-slice <slice_id>")
     print("  bmc-log check-dependency <slice_id>")
     print("  bmc-log audit [limit]")
+
+
 def main():
     if len(sys.argv) < 2:
         print_usage()
         sys.exit(1)
-        
-    init_db()
+
     action = sys.argv[1].lower()
-    
+    if action in ("-h", "--help", "help"):
+        print_usage()
+        sys.exit(0)
+
+    init_db()
+
     try:
-        if action == "transition":
-            if len(sys.argv) < 6:
-                err = "Missing arguments for transition log."
-                log_command_error(action, err)
-                print(f"Error: {err}")
-                print("Usage: bmc-log transition <slice_id> <from_phase> <to_phase> <details>")
-                sys.exit(1)
-            log_transition(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5])
+        if action == "next-slice":
+            cmd_next_slice()
+
         elif action == "cbo-sign":
             if len(sys.argv) < 3:
-                err = "Missing slice_id."
-                log_command_error(action, err)
-                print(f"Error: {err}")
-                print("Usage: bmc-log cbo-sign <slice_id> [details]")
-                sys.exit(1)
+                fail_cli(action, "Missing slice_id. Usage: bmc-log cbo-sign <slice_id> [details]")
             details = sys.argv[3] if len(sys.argv) > 3 else None
-            cbo_sign(sys.argv[2], details)
-            
+            cmd_cbo_sign(sys.argv[2], details)
+
+        elif action == "revert":
+            if len(sys.argv) < 3:
+                fail_cli(action, "Missing slice_id. Usage: bmc-log revert <slice_id> [details]")
+            details = sys.argv[3] if len(sys.argv) > 3 else None
+            cmd_revert(sys.argv[2], details)
+
+        elif action == "abort":
+            if len(sys.argv) < 4:
+                fail_cli(action, "Missing arguments for abort. Usage: bmc-log abort <slice_id> <reason>")
+            cmd_abort(sys.argv[2], sys.argv[3])
+
+        elif action == "transition":
+            if len(sys.argv) < 6:
+                fail_cli(action, "Missing arguments for transition. Usage: bmc-log transition <slice_id> <from_phase> <to_phase> <details>")
+            cmd_transition(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5])
+
         elif action == "task":
+            if len(sys.argv) != 5:
+                fail_cli(action, "Invalid arguments for task. Usage: bmc-log task <slice_id> <task_id> <status>")
+            cmd_task(sys.argv[2], sys.argv[3], sys.argv[4])
+
+        elif action == "reject":
             if len(sys.argv) < 5:
-                err = "Missing arguments for task log."
-                log_command_error(action, err)
-                print(f"Error: {err}")
-                print("Usage: bmc-log task <slice_id> <task_id> <status> [ping_pong_count]")
-                sys.exit(1)
-            ping_pong = int(sys.argv[5]) if len(sys.argv) > 5 else 0
-            log_task(sys.argv[2], sys.argv[3], sys.argv[4], ping_pong)
-            
+                fail_cli(action, "Missing arguments for reject. Usage: bmc-log reject <slice_id> <task_id> <reason>")
+            apply_rejection(sys.argv[2], sys.argv[3], sys.argv[4], emit_event=True)
+
         elif action == "event":
             if len(sys.argv) < 6:
-                err = "Missing arguments for event log."
-                log_command_error(action, err)
-                print(f"Error: {err}")
-                print("Usage: bmc-log event <slice_id> <agent_role> <event_type> <message>")
-                sys.exit(1)
+                fail_cli(action, "Missing arguments for event. Usage: bmc-log event <slice_id> <agent_role> <event_type> <message>")
             log_event(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5])
-            
+
         elif action == "active":
             list_active_slices()
-            
+
         elif action == "show-slice":
             if len(sys.argv) < 3:
-                err = "Missing slice_id."
-                log_command_error(action, err)
-                print(f"Error: {err}")
-                print("Usage: bmc-log show-slice <slice_id>")
-                sys.exit(1)
+                fail_cli(action, "Missing slice_id. Usage: bmc-log show-slice <slice_id>")
             show_slice(sys.argv[2])
-            
+
         elif action == "check-dependency":
             if len(sys.argv) < 3:
-                err = "Missing slice_id."
-                log_command_error(action, err)
-                print(f"Error: {err}")
-                print("Usage: bmc-log check-dependency <slice_id>")
-                sys.exit(1)
+                fail_cli(action, "Missing slice_id. Usage: bmc-log check-dependency <slice_id>")
             check_dependency(sys.argv[2])
 
         elif action == "audit":
-            limit = int(sys.argv[2]) if len(sys.argv) > 2 else 50
+            limit = 50
+            if len(sys.argv) > 2:
+                try:
+                    limit = int(sys.argv[2])
+                    if limit < 1:
+                        raise ValueError()
+                except ValueError:
+                    fail_cli(action, f"Invalid audit limit '{sys.argv[2]}'. Must be a positive integer.")
             show_audit(limit)
-            
+
         else:
-            err = f"Unknown action: {action}"
-            log_command_error(action, err)
-            print(err)
             print_usage()
-            sys.exit(1)
-    except Exception as e:
+            fail_cli(action, f"Unknown action: {action}")
+    except sqlite3.Error as e:
         print(f"Database error: {e}")
         sys.exit(1)
+
 
 if __name__ == "__main__":
     main()
