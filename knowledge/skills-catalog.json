@@ -39,7 +39,7 @@
       "when_to_use": "Use when a slice introduces complex business rules, state transitions, or core domain entities.",
       "repo": "mattpocock/skills",
       "path": "skills/engineering/domain-modeling",
-      "commit": "f72828b1963140a33111a18bb3c4c64ebac305bc"
+      "commit": "b2fb44151ea2afdfc7a15b5928eff495285e2dc4"
     },
     {
       "name": "security-and-hardening",
@@ -103,7 +103,7 @@
       "when_to_use": "Use when a JS/TS repository needs automated pre-commit lint and typecheck hooks.",
       "repo": "mattpocock/skills",
       "path": "skills/misc/setup-pre-commit",
-      "commit": "f72828b1963140a33111a18bb3c4c64ebac305bc"
+      "commit": "b2fb44151ea2afdfc7a15b5928eff495285e2dc4"
     },
     {
       "name": "asd-ste100",
