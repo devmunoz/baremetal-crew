@@ -83,6 +83,8 @@ curl -L "https://raw.githubusercontent.com/devmunoz/baremetal-crew/master/instal
 | `--max-ping-pong <N>` | — | Set max QA rejections before auto-blocking a task (default: `3`). |
 | `--communication <direct\|ste100\|caveman>` | — | Set communication mode (default: `direct`). |
 | `--pr-demo-mode <embed\|reference\|minimal>` | — | Set DEMO placement in Pull Requests (default: `embed`). |
+| `--clean-v1-cache` | — | Remove legacy `.bmc-stuff/skills-cache/` automatically during a v1.x→v2 migration. |
+| `--adopt-skills` | — | Re-install matching unmanaged v1 skills into v2 SHA-pinned management during migration. |
 | `--index-skills` *(deprecated)* | `-i` | Prints a v2 deprecation note (bulk cloning removed; use `bmc-index-skills install`). |
 
 ---
@@ -116,7 +118,7 @@ curl -L "https://raw.githubusercontent.com/devmunoz/baremetal-crew/master/instal
 ## Migration Guide (v1.x -> v2.0.0)
 
 ### 1. Run the Upgrade
-Run either command against your existing v1.x project (preserves `.bmc-stuff/work/`, `.bmc-stuff/crew.db`, and user settings in `.bmc-stuff/config.json`):
+When `install.sh` detects a v1.x installation, it automatically creates a selective preventive backup in `/tmp/<repo>-bmc-backup-<timestamp>/` (backing up `crew.db*`, `config.json`, `work/`, `knowledge/`, and excluding `worktrees/` and `skills-cache/`), verifies `crew.db` + `config.json`, and offers interactive cleanup prompts (or opt-in `--clean-v1-cache` / `--adopt-skills` flags under `-y`):
 
 ```bash
 # Local clone

@@ -22,6 +22,8 @@ fi
 TARGET_DIR="."
 DEPRECATED_INDEX_FLAG=false
 YES_TO_ALL=false
+CLEAN_V1_CACHE=false
+ADOPT_SKILLS=false
 
 CONFIG_RUNTIME="${BMC_RUNTIME:-}"
 CONFIG_WORKTREES="${BMC_WORKTREES:-}"
@@ -48,6 +50,8 @@ print_help() {
     echo "  --max-ping-pong <N>        Set max ping-pong retries between Dev/QA (default: 3)"
     echo "  --communication <mode>     Set communication mode (direct|ste100|caveman, default: direct)"
     echo "  --pr-demo-mode <mode>      Set DEMO placement in PRs (embed|reference|minimal, default: embed)"
+    echo "  --clean-v1-cache           Remove legacy .bmc-stuff/skills-cache/ during v1->v2 migration"
+    echo "  --adopt-skills             Re-install matching v1 skills into v2 SHA-pinned management"
     echo
     echo "Environment Variables:"
     echo "  BMC_RUNTIME                Set target runtime (docker/local)"
@@ -107,6 +111,14 @@ while [[ $# -gt 0 ]]; do
             require_arg "$1" "${2:-}"
             CONFIG_PR_DEMO_MODE="$2"
             shift 2
+            ;;
+        --clean-v1-cache)
+            CLEAN_V1_CACHE=true
+            shift
+            ;;
+        --adopt-skills)
+            ADOPT_SKILLS=true
+            shift
             ;;
         -*)
             echo "Error: Unknown option $1" >&2
@@ -181,8 +193,136 @@ if [ "${RUNNING_STANDALONE}" = true ]; then
     SRC_DIR="${TMP_DOWNLOAD_DIR}"
 fi
 
-# Interactive confirmation (strictly skipped when YES_TO_ALL=true)
-if [ -t 0 ] && [ "${YES_TO_ALL}" = "false" ]; then
+# Detect v1.x -> v2 migration state
+IS_V1_MIGRATION=false
+DETECTED_V1_VERSION="unknown"
+BACKUP_DIR=""
+MATCHED_UNMANAGED_SKILLS=()
+
+if [ -d "${TARGET_DIR}/.bmc-stuff" ]; then
+    if [ -f "${TARGET_DIR}/.bmc-stuff/knowledge/VERSION" ]; then
+        DETECTED_V1_VERSION=$(tr -d '\r\n' < "${TARGET_DIR}/.bmc-stuff/knowledge/VERSION")
+    elif [ -f "${TARGET_DIR}/.bmc-stuff/config.json" ]; then
+        DETECTED_V1_VERSION=$(python3 - "${TARGET_DIR}/.bmc-stuff/config.json" <<'PYEOF'
+import json, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as f:
+        print(str(json.load(f).get("version", "unknown")).strip())
+except Exception:
+    print("unknown")
+PYEOF
+)
+    fi
+
+    HAS_V2_CATALOG=false
+    if [ -f "${TARGET_DIR}/.bmc-stuff/knowledge/skills-catalog.json" ] && python3 - "${TARGET_DIR}/.bmc-stuff/knowledge/skills-catalog.json" <<'PYEOF'
+import json, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as f:
+        d = json.load(f)
+    sys.exit(0 if int(d.get("version", 0)) >= 2 else 1)
+except Exception:
+    sys.exit(1)
+PYEOF
+    then
+        HAS_V2_CATALOG=true
+    fi
+
+    if [[ "${DETECTED_V1_VERSION}" =~ ^v?[2-9]\. ]]; then
+        IS_V1_MIGRATION=false
+    elif [ -f "${TARGET_DIR}/.bmc-stuff/knowledge/guardrails.md" ] \
+        || [ -f "${TARGET_DIR}/.bmc-stuff/knowledge/principles.md" ] \
+        || [ -f "${TARGET_DIR}/.bmc-stuff/knowledge/tech.md" ]; then
+        IS_V1_MIGRATION=true
+    elif [[ "${DETECTED_V1_VERSION}" =~ ^v?1\. ]]; then
+        IS_V1_MIGRATION=true
+    elif [ -f "${TARGET_DIR}/.bmc-stuff/config.json" ] && python3 - "${TARGET_DIR}/.bmc-stuff/config.json" <<'PYEOF'
+import json, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as f:
+        d = json.load(f)
+    v = str(d.get("version", "")).strip()
+    is_v1 = v.startswith("1.") or v.startswith("v1.") or ("tg_auto_check_blueprint" in d)
+    sys.exit(0 if is_v1 else 1)
+except Exception:
+    sys.exit(1)
+PYEOF
+    then
+        IS_V1_MIGRATION=true
+    elif [ "${HAS_V2_CATALOG}" = "true" ] && [ -f "${TARGET_DIR}/.bmc-stuff/knowledge/MANIFESTO.md" ]; then
+        IS_V1_MIGRATION=false
+    elif [ -d "${TARGET_DIR}/.bmc-stuff/skills-cache" ]; then
+        IS_V1_MIGRATION=true
+    fi
+fi
+
+if [ "${IS_V1_MIGRATION}" = "true" ]; then
+    REPO_BASENAME=$(basename "${TARGET_DIR}")
+    BACKUP_BASE="${BMC_BACKUP_BASE_DIR:-/tmp}"
+    BACKUP_DIR="${BACKUP_BASE}/${REPO_BASENAME}-bmc-backup-$(date +%Y%m%d-%H%M%S)"
+
+    if [ -d "${TARGET_DIR}/.agents/skills" ] && [ -f "${SRC_DIR}/knowledge/skills-catalog.json" ]; then
+        MATCHED_LIST=$(python3 -c '
+import json, os, sys
+cat_path, skills_dir = sys.argv[1], sys.argv[2]
+try:
+    with open(cat_path, "r", encoding="utf-8") as f:
+        catalog = json.load(f)
+    cat_map = {s["name"].strip().lower(): s["name"].strip() for s in catalog.get("skills", []) if "name" in s}
+    for entry in sorted(os.listdir(skills_dir)):
+        full = os.path.join(skills_dir, entry)
+        if not os.path.isdir(full):
+            continue
+        if os.path.exists(os.path.join(full, ".bmc-skill.json")):
+            continue
+        if entry.lower() in cat_map:
+            print(cat_map[entry.lower()])
+except Exception:
+    pass
+' "${SRC_DIR}/knowledge/skills-catalog.json" "${TARGET_DIR}/.agents/skills")
+        while IFS= read -r matched_skill; do
+            [ -n "${matched_skill}" ] && MATCHED_UNMANAGED_SKILLS+=("${matched_skill}")
+        done <<< "${MATCHED_LIST}"
+    fi
+
+    echo "============================================="
+    echo " Baremetal-Crew v1.x -> v2 Migration Detected"
+    echo " Target:           ${TARGET_DIR}"
+    echo " Detected Version: ${DETECTED_V1_VERSION}"
+    echo " Selective Backup: ${BACKUP_DIR}"
+    echo "   (backs up crew.db*, config.json, work/, knowledge/; excludes worktrees/ & skills-cache/)"
+    [ -d "${TARGET_DIR}/.bmc-stuff/skills-cache" ] && echo " - Found legacy: .bmc-stuff/skills-cache/"
+    [ -L "${TARGET_DIR}/bmc-log" ] && echo " - Found legacy symlink: bmc-log"
+    [ -L "${TARGET_DIR}/bmc-config" ] && echo " - Found legacy symlink: bmc-config"
+    [ -d "${TARGET_DIR}/.agents/skills/tech-guru" ] && echo " - Found retired role: .agents/skills/tech-guru/"
+    if [ ${#MATCHED_UNMANAGED_SKILLS[@]} -gt 0 ]; then
+        echo " - Unmanaged v1 skills matching v2 catalog: ${MATCHED_UNMANAGED_SKILLS[*]}"
+    fi
+    echo "============================================="
+
+    if [ -t 0 ] && [ "${YES_TO_ALL}" = "false" ]; then
+        read -p "Create backup and migrate from BMC v1.x to v2? [y/N]: " -n 1 -r
+        echo
+        if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+            echo "Migration aborted by the user."
+            exit 0
+        fi
+    fi
+
+    echo "-> Creating preventive backup at ${BACKUP_DIR}..."
+    mkdir -p "${BACKUP_DIR}"
+    for item in "config.json" "work" "knowledge"; do
+        if [ -e "${TARGET_DIR}/.bmc-stuff/${item}" ]; then
+            cp -Rp "${TARGET_DIR}/.bmc-stuff/${item}" "${BACKUP_DIR}/"
+        fi
+    done
+    for db_file in "${TARGET_DIR}/.bmc-stuff/crew.db"*; do
+        if [ -e "${db_file}" ]; then
+            cp -Rp "${db_file}" "${BACKUP_DIR}/"
+        fi
+    done
+    echo "   Preventive backup created (excluded worktrees/ and skills-cache/)."
+elif [ -t 0 ] && [ "${YES_TO_ALL}" = "false" ]; then
     echo "============================================="
     echo " Baremetal-Crew Installation Information"
     echo " Target: ${TARGET_DIR}"
@@ -419,6 +559,48 @@ if [ ${#MISSING_IGNORES[@]} -gt 0 ]; then
         echo "  ${pat}"
     done
     echo "Add them to ${TARGET_DIR}/.gitignore (plus .bmc-stuff/crew.db-wal and .bmc-stuff/crew.db-shm)."
+fi
+
+if [ "${IS_V1_MIGRATION}" = "true" ]; then
+    echo
+    echo "-> Running post-migration verification..."
+    "${TARGET_DIR}/.bmc-stuff/bin/bmc-config" show
+    if ! "${TARGET_DIR}/.bmc-stuff/bin/bmc-log" status; then
+        echo "[WARNING] bmc-log status failed; restore backup from ${BACKUP_DIR} if needed."
+    fi
+
+    if [ -d "${TARGET_DIR}/.bmc-stuff/skills-cache" ]; then
+        if [ "${CLEAN_V1_CACHE}" = "true" ]; then
+            rm -rf "${TARGET_DIR}/.bmc-stuff/skills-cache"
+            echo "-> Removed legacy .bmc-stuff/skills-cache/."
+        elif [ -t 0 ] && [ "${YES_TO_ALL}" = "false" ]; then
+            read -p "Remove legacy .bmc-stuff/skills-cache/? [y/N]: " -n 1 -r
+            echo
+            if [[ $REPLY =~ ^[Yy]$ ]]; then
+                rm -rf "${TARGET_DIR}/.bmc-stuff/skills-cache"
+                echo "-> Removed legacy .bmc-stuff/skills-cache/."
+            fi
+        else
+            echo "[NEXT STEP] Remove legacy cache when ready: rm -rf \"${TARGET_DIR}/.bmc-stuff/skills-cache\""
+        fi
+    fi
+
+    if [ ${#MATCHED_UNMANAGED_SKILLS[@]} -gt 0 ]; then
+        if [ "${ADOPT_SKILLS}" = "true" ]; then
+            echo "-> Adopting matching v1 skills into v2 SHA-pinned management..."
+            "${TARGET_DIR}/.bmc-stuff/bin/bmc-index-skills" install "${MATCHED_UNMANAGED_SKILLS[@]}" --target "${TARGET_DIR}" --force
+        elif [ -t 0 ] && [ "${YES_TO_ALL}" = "false" ]; then
+            read -p "Adopt matching v1 skill(s) (${MATCHED_UNMANAGED_SKILLS[*]}) into v2 SHA-pinned management? (requires internet) [y/N]: " -n 1 -r
+            echo
+            if [[ $REPLY =~ ^[Yy]$ ]]; then
+                "${TARGET_DIR}/.bmc-stuff/bin/bmc-index-skills" install "${MATCHED_UNMANAGED_SKILLS[@]}" --target "${TARGET_DIR}" --force
+            fi
+        else
+            echo "[NEXT STEP] Adopt v1 skills into v2 SHA-pinned management: .bmc-stuff/bin/bmc-index-skills install ${MATCHED_UNMANAGED_SKILLS[*]} --force"
+        fi
+    fi
+
+    echo "[BACKUP] Preventive backup saved at: ${BACKUP_DIR} (remove with 'rm -rf \"${BACKUP_DIR}\"' once verified)."
 fi
 
 echo
