@@ -214,12 +214,25 @@ PYEOF
 )
     fi
 
+    HAS_V2_CATALOG=false
+    if [ -f "${TARGET_DIR}/.bmc-stuff/knowledge/skills-catalog.json" ] && python3 - "${TARGET_DIR}/.bmc-stuff/knowledge/skills-catalog.json" <<'PYEOF'
+import json, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as f:
+        d = json.load(f)
+    sys.exit(0 if int(d.get("version", 0)) >= 2 else 1)
+except Exception:
+    sys.exit(1)
+PYEOF
+    then
+        HAS_V2_CATALOG=true
+    fi
+
     if [[ "${DETECTED_V1_VERSION}" =~ ^v?[2-9]\. ]]; then
         IS_V1_MIGRATION=false
     elif [ -f "${TARGET_DIR}/.bmc-stuff/knowledge/guardrails.md" ] \
         || [ -f "${TARGET_DIR}/.bmc-stuff/knowledge/principles.md" ] \
-        || [ -f "${TARGET_DIR}/.bmc-stuff/knowledge/tech.md" ] \
-        || [ -d "${TARGET_DIR}/.bmc-stuff/skills-cache" ]; then
+        || [ -f "${TARGET_DIR}/.bmc-stuff/knowledge/tech.md" ]; then
         IS_V1_MIGRATION=true
     elif [[ "${DETECTED_V1_VERSION}" =~ ^v?1\. ]]; then
         IS_V1_MIGRATION=true
@@ -235,6 +248,10 @@ except Exception:
     sys.exit(1)
 PYEOF
     then
+        IS_V1_MIGRATION=true
+    elif [ "${HAS_V2_CATALOG}" = "true" ] && [ -f "${TARGET_DIR}/.bmc-stuff/knowledge/MANIFESTO.md" ]; then
+        IS_V1_MIGRATION=false
+    elif [ -d "${TARGET_DIR}/.bmc-stuff/skills-cache" ]; then
         IS_V1_MIGRATION=true
     fi
 fi

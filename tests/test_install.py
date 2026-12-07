@@ -374,6 +374,38 @@ class TestInstallSh(unittest.TestCase):
         finally:
             shutil.rmtree(backup_root, ignore_errors=True)
 
+    def test_v1_migration_reinstall_does_not_retrigger_when_version_is_local(self):
+        backup_root = tempfile.mkdtemp(prefix="bmc-backups-local-")
+        mock_src = tempfile.mkdtemp(prefix="bmc-src-local-")
+        try:
+            shutil.copy2(os.path.join(REPO_ROOT, "install.sh"), os.path.join(mock_src, "install.sh"))
+            for d in ("bin", "crew", "knowledge"):
+                shutil.copytree(os.path.join(REPO_ROOT, d), os.path.join(mock_src, d))
+
+            self._seed_realistic_v1_repo(self.tmp)
+            mock_installer = os.path.join(mock_src, "install.sh")
+
+            res1 = run_cmd(
+                [mock_installer, self.tmp, "-y"],
+                env={"BMC_BACKUP_BASE_DIR": backup_root},
+            )
+            self.assertEqual(res1.returncode, 0, res1.stdout + res1.stderr)
+            self.assertIn("Baremetal-Crew v1.x -> v2 Migration Detected", res1.stdout)
+            with open(os.path.join(self.tmp, ".bmc-stuff", "knowledge", "VERSION"), "r", encoding="utf-8") as f:
+                self.assertEqual(f.read().strip(), "local")
+            self.assertTrue(os.path.isdir(os.path.join(self.tmp, ".bmc-stuff", "skills-cache")))
+
+            res2 = run_cmd(
+                [mock_installer, self.tmp, "-y"],
+                env={"BMC_BACKUP_BASE_DIR": backup_root},
+            )
+            self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+            self.assertNotIn("v1.x -> v2 Migration Detected", res2.stdout)
+            self.assertEqual(len(os.listdir(backup_root)), 1)
+        finally:
+            shutil.rmtree(backup_root, ignore_errors=True)
+            shutil.rmtree(mock_src, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()
