@@ -3,6 +3,7 @@ import os
 import pty
 import select
 import shutil
+import sqlite3
 import subprocess
 import tarfile
 import tempfile
@@ -94,7 +95,7 @@ class TestInstallSh(unittest.TestCase):
             with open(os.path.join(self.tmp, "bmc-config"), "w") as f:
                 f.write("regular user file must survive\n")
 
-            res = run_cmd([os.path.join(mock_src, "install.sh"), self.tmp, "-y"])
+            res = run_cmd([os.path.join(mock_src, "install.sh"), self.tmp, "-y"], env={"BMC_BACKUP_BASE_DIR": mock_src})
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
             # Legacy symlink removed, regular file preserved
@@ -171,6 +172,207 @@ class TestInstallSh(unittest.TestCase):
             self.assertEqual(r_ver.stdout.strip(), "v2.0.99-standalone-test")
         finally:
             shutil.rmtree(pkg_dir, ignore_errors=True)
+
+    def _seed_realistic_v1_repo(self, target_dir):
+        os.makedirs(os.path.join(target_dir, ".bmc-stuff", "bin"), exist_ok=True)
+        os.makedirs(os.path.join(target_dir, ".bmc-stuff", "knowledge"), exist_ok=True)
+        os.makedirs(os.path.join(target_dir, ".bmc-stuff", "work"), exist_ok=True)
+        os.makedirs(os.path.join(target_dir, ".bmc-stuff", "skills-cache"), exist_ok=True)
+        os.makedirs(os.path.join(target_dir, ".bmc-stuff", "worktrees", "S01"), exist_ok=True)
+        os.makedirs(os.path.join(target_dir, ".agents", "skills", "tech-guru"), exist_ok=True)
+        os.makedirs(os.path.join(target_dir, ".agents", "skills", "asd-ste100"), exist_ok=True)
+
+        with open(os.path.join(target_dir, ".bmc-stuff", "knowledge", "VERSION"), "w", encoding="utf-8") as f:
+            f.write("v1.3.1\n")
+        with open(os.path.join(target_dir, ".bmc-stuff", "knowledge", "guardrails.md"), "w", encoding="utf-8") as f:
+            f.write("# old guardrails\n")
+        with open(os.path.join(target_dir, ".bmc-stuff", "work", "S01-SCOPE.md"), "w", encoding="utf-8") as f:
+            f.write("# S01 SCOPE\n- **Status:** Signed\n")
+        with open(os.path.join(target_dir, ".bmc-stuff", "skills-cache", "skills-index.json"), "w", encoding="utf-8") as f:
+            f.write("[]\n")
+        with open(os.path.join(target_dir, ".bmc-stuff", "worktrees", "S01", "big.txt"), "w", encoding="utf-8") as f:
+            f.write("heavy worktree content\n")
+        with open(os.path.join(target_dir, ".bmc-stuff", "config.json"), "w", encoding="utf-8") as f:
+            json.dump({"version": "v1.3.1", "runtime": "local", "tg_auto_check_blueprint": True}, f)
+        with open(os.path.join(target_dir, ".agents", "skills", "tech-guru", "SKILL.md"), "w", encoding="utf-8") as f:
+            f.write("# tech-guru (Advisory Guru Skill)\n")
+        with open(os.path.join(target_dir, ".agents", "skills", "asd-ste100", "SKILL.md"), "w", encoding="utf-8") as f:
+            f.write("---\nname: asd-ste100\n---\n# v1 unmanaged\n")
+        os.symlink(".bmc-stuff/bin/bmc-log", os.path.join(target_dir, "bmc-log"))
+        os.symlink(".bmc-stuff/bin/bmc-config", os.path.join(target_dir, "bmc-config"))
+
+        db_path = os.path.join(target_dir, ".bmc-stuff", "crew.db")
+        conn = sqlite3.connect(db_path)
+        conn.execute("""
+            CREATE TABLE tasks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                slice_id TEXT NOT NULL,
+                task_id TEXT NOT NULL,
+                module TEXT NOT NULL,
+                description TEXT NOT NULL,
+                status TEXT NOT NULL,
+                assigned_to TEXT NOT NULL,
+                ping_pong_count INTEGER DEFAULT 0,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+        """)
+        conn.execute(
+            "INSERT INTO tasks (slice_id, task_id, module, description, status, assigned_to, ping_pong_count) VALUES ('s01', 's01-01', 'TBD', 'TBD', 'QA Passed', 'TBD', 0)"
+        )
+        conn.commit()
+        conn.close()
+
+    def test_v1_migration_non_interactive_creates_selective_backup_and_preserves_optional_items(self):
+        backup_root = tempfile.mkdtemp(prefix="bmc-backups-")
+        try:
+            self._seed_realistic_v1_repo(self.tmp)
+            res = run_cmd(
+                [os.path.join(REPO_ROOT, "install.sh"), self.tmp, "-y"],
+                env={"BMC_BACKUP_BASE_DIR": backup_root},
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("Baremetal-Crew v1.x -> v2 Migration Detected", res.stdout)
+            self.assertIn("Preventive backup created", res.stdout)
+            self.assertIn("[NEXT STEP] Remove legacy cache", res.stdout)
+            self.assertIn("[NEXT STEP] Adopt v1 skills", res.stdout)
+
+            backups = os.listdir(backup_root)
+            self.assertEqual(len(backups), 1)
+            bdir = os.path.join(backup_root, backups[0])
+            self.assertTrue(os.path.isfile(os.path.join(bdir, "crew.db")))
+            self.assertTrue(os.path.isfile(os.path.join(bdir, "config.json")))
+            self.assertTrue(os.path.isfile(os.path.join(bdir, "work", "S01-SCOPE.md")))
+            self.assertTrue(os.path.isfile(os.path.join(bdir, "knowledge", "guardrails.md")))
+            self.assertFalse(os.path.exists(os.path.join(bdir, "worktrees")))
+            self.assertFalse(os.path.exists(os.path.join(bdir, "skills-cache")))
+
+            # Conservative -y preserves skills-cache and unmanaged asd-ste100
+            self.assertTrue(os.path.isdir(os.path.join(self.tmp, ".bmc-stuff", "skills-cache")))
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, ".agents", "skills", "asd-ste100", ".bmc-skill.json")))
+
+            # Verify SQLite v1 table was migrated immediately during install
+            conn = sqlite3.connect(os.path.join(self.tmp, ".bmc-stuff", "crew.db"))
+            cols = [r[1] for r in conn.execute("PRAGMA table_info(tasks);").fetchall()]
+            rows = conn.execute("SELECT slice_id, task_id, status FROM tasks;").fetchall()
+            conn.close()
+            self.assertNotIn("module", cols)
+            self.assertEqual(rows, [("S01", "S01-01", "QA Passed")])
+
+            # Re-running install.sh on v2 must NOT trigger v1 migration or create another backup
+            res_v2 = run_cmd(
+                [os.path.join(REPO_ROOT, "install.sh"), self.tmp, "-y"],
+                env={"BMC_BACKUP_BASE_DIR": backup_root},
+            )
+            self.assertEqual(res_v2.returncode, 0, res_v2.stdout + res_v2.stderr)
+            self.assertNotIn("v1.x -> v2 Migration Detected", res_v2.stdout)
+            self.assertEqual(len(os.listdir(backup_root)), 1)
+        finally:
+            shutil.rmtree(backup_root, ignore_errors=True)
+
+    def test_v1_migration_explicit_flags_clean_cache_and_adopt_skills(self):
+        backup_root = tempfile.mkdtemp(prefix="bmc-backups-flags-")
+        archives_dir = tempfile.mkdtemp(prefix="bmc-archives-flags-")
+        try:
+            self._seed_realistic_v1_repo(self.tmp)
+            with open(os.path.join(REPO_ROOT, "knowledge", "skills-catalog.json"), "r", encoding="utf-8") as f:
+                cat = json.load(f)
+            ste_entry = next(s for s in cat["skills"] if s["name"] == "asd-ste100")
+            sha = ste_entry["commit"]
+
+            tar_path = os.path.join(archives_dir, f"{sha}.tar.gz")
+            with tarfile.open(tar_path, "w:gz") as tf:
+                import io
+                data = b"---\nname: asd-ste100\n---\n# v2 adopted\n"
+                info = tarfile.TarInfo(name=f"asd-ste100-skill-{sha}/SKILL.md")
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+
+            res = run_cmd(
+                [os.path.join(REPO_ROOT, "install.sh"), self.tmp, "-y", "--clean-v1-cache", "--adopt-skills"],
+                env={
+                    "BMC_BACKUP_BASE_DIR": backup_root,
+                    "BMC_SKILLS_ARCHIVE_URL_TEMPLATE": f"file://{archives_dir}/{{sha}}.tar.gz",
+                },
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, ".bmc-stuff", "skills-cache")))
+            meta_path = os.path.join(self.tmp, ".agents", "skills", "asd-ste100", ".bmc-skill.json")
+            self.assertTrue(os.path.isfile(meta_path))
+            with open(meta_path, "r", encoding="utf-8") as f:
+                meta = json.load(f)
+            self.assertEqual(meta["managed_by"], "bmc")
+            self.assertEqual(meta["sha"], sha)
+        finally:
+            shutil.rmtree(backup_root, ignore_errors=True)
+            shutil.rmtree(archives_dir, ignore_errors=True)
+
+    def _run_pty_install(self, target_dir, answers, extra_env=None):
+        master_fd, slave_fd = pty.openpty()
+        env = os.environ.copy()
+        if extra_env:
+            env.update(extra_env)
+        proc = subprocess.Popen(
+            [os.path.join(REPO_ROOT, "install.sh"), target_dir],
+            stdin=slave_fd,
+            stdout=slave_fd,
+            stderr=slave_fd,
+            cwd=REPO_ROOT,
+            env=env,
+            close_fds=True,
+        )
+        os.close(slave_fd)
+        output = bytearray()
+        ans_idx = 0
+        prompts = (
+            b"migrate from BMC v1.x to v2?",
+            b"Remove legacy .bmc-stuff/skills-cache/",
+            b"Adopt matching v1 skill(s)",
+        )
+        try:
+            while True:
+                rlist, _, _ = select.select([master_fd], [], [], 10.0)
+                if not rlist:
+                    proc.kill()
+                    self.fail("Interactive PTY install timed out:\n" + output.decode("utf-8", errors="replace"))
+                try:
+                    chunk = os.read(master_fd, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                output.extend(chunk)
+                while ans_idx < len(answers) and prompts[ans_idx] in output:
+                    os.write(master_fd, answers[ans_idx])
+                    ans_idx += 1
+            ret = proc.wait(timeout=5)
+        finally:
+            os.close(master_fd)
+        return ret, output.decode("utf-8", errors="replace")
+
+    def test_v1_migration_interactive_pty_abort_and_confirm(self):
+        backup_root = tempfile.mkdtemp(prefix="bmc-backups-pty-")
+        try:
+            self._seed_realistic_v1_repo(self.tmp)
+            # Part A: abort at migration prompt ('n')
+            rc_abort, out_abort = self._run_pty_install(
+                self.tmp, [b"n"], extra_env={"BMC_BACKUP_BASE_DIR": backup_root}
+            )
+            self.assertEqual(rc_abort, 0, out_abort)
+            self.assertIn("Migration aborted", out_abort)
+            self.assertEqual(os.listdir(backup_root), [])
+            self.assertTrue(os.path.isfile(os.path.join(self.tmp, ".bmc-stuff", "knowledge", "guardrails.md")))
+
+            # Part B: confirm migration ('y'), remove skills-cache ('y'), skip adopt ('n')
+            rc_ok, out_ok = self._run_pty_install(
+                self.tmp, [b"y", b"y", b"n"], extra_env={"BMC_BACKUP_BASE_DIR": backup_root}
+            )
+            self.assertEqual(rc_ok, 0, out_ok)
+            self.assertEqual(len(os.listdir(backup_root)), 1)
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, ".bmc-stuff", "knowledge", "guardrails.md")))
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, ".bmc-stuff", "skills-cache")))
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, ".agents", "skills", "asd-ste100", ".bmc-skill.json")))
+        finally:
+            shutil.rmtree(backup_root, ignore_errors=True)
 
 
 if __name__ == "__main__":
