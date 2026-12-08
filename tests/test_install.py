@@ -406,6 +406,103 @@ class TestInstallSh(unittest.TestCase):
             shutil.rmtree(backup_root, ignore_errors=True)
             shutil.rmtree(mock_src, ignore_errors=True)
 
+    def test_v2_to_v3_migration_blocks_active_slices_and_migrates_clean_db(self):
+        backup_root = tempfile.mkdtemp(prefix="bmc-backups-v2v3-")
+        try:
+            # Seed a realistic v2.0.0 project with an active slice S01
+            run_cmd([os.path.join(REPO_ROOT, "install.sh"), self.tmp, "-y"])
+            os.remove(os.path.join(self.tmp, ".bmc-stuff", "knowledge", "templates", "TESTPLAN.md"))
+            db_path = os.path.join(self.tmp, ".bmc-stuff", "crew.db")
+            conn = sqlite3.connect(db_path)
+            conn.executescript("""
+                CREATE TABLE transitions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    slice_id TEXT NOT NULL,
+                    from_phase TEXT NOT NULL,
+                    to_phase TEXT NOT NULL,
+                    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    details TEXT
+                );
+                CREATE TABLE tasks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    slice_id TEXT NOT NULL,
+                    task_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    ping_pong_count INTEGER DEFAULT 0,
+                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE TABLE events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    slice_id TEXT NOT NULL,
+                    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    agent_role TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    message TEXT NOT NULL
+                );
+                CREATE TABLE command_audit (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    raw_command TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    error_reason TEXT NOT NULL,
+                    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
+                );
+                INSERT INTO transitions (slice_id, from_phase, to_phase, details) VALUES ('S01', 'Phase 2: Breakdown', 'Phase 3: Execution', 'v2');
+                INSERT INTO tasks (slice_id, task_id, status) VALUES ('S01', 'S01-01', 'Ready for QA');
+                PRAGMA user_version = 0;
+            """)
+            conn.commit()
+            conn.close()
+
+            # Pre-flight block: active slice S01 prevents upgrade without touching files or creating backups
+            res_blocked = run_cmd(
+                [os.path.join(REPO_ROOT, "install.sh"), self.tmp, "-y"],
+                env={"BMC_BACKUP_BASE_DIR": backup_root},
+            )
+            self.assertEqual(res_blocked.returncode, 1)
+            self.assertIn("Active BMC v2 slice(s) detected", res_blocked.stderr)
+            self.assertIn("S01: Phase 3: Execution", res_blocked.stderr)
+            self.assertEqual(os.listdir(backup_root), [])
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, ".bmc-stuff", "knowledge", "templates", "TESTPLAN.md")))
+
+            # Close S01 (Completed) and add S02 (Aborted) -> upgrade succeeds cleanly
+            conn = sqlite3.connect(db_path)
+            conn.execute(
+                "INSERT INTO transitions (slice_id, from_phase, to_phase, details) VALUES ('S01', 'Phase 4: Validation', 'Completed', 'done')"
+            )
+            conn.execute(
+                "INSERT INTO transitions (slice_id, from_phase, to_phase, details) VALUES ('S02', 'Phase 2: Breakdown', 'Aborted', 'dropped')"
+            )
+            conn.commit()
+            conn.close()
+
+            res1 = run_cmd(
+                [os.path.join(REPO_ROOT, "install.sh"), self.tmp, "-y"],
+                env={"BMC_BACKUP_BASE_DIR": backup_root},
+            )
+            self.assertEqual(res1.returncode, 0, res1.stdout + res1.stderr)
+            self.assertIn("Baremetal-Crew v2.x -> v3 Migration Detected", res1.stdout)
+            self.assertTrue(os.path.isfile(os.path.join(self.tmp, ".bmc-stuff", "knowledge", "templates", "TESTPLAN.md")))
+            self.assertEqual(len(os.listdir(backup_root)), 1)
+
+            conn = sqlite3.connect(db_path)
+            self.assertEqual(conn.execute("PRAGMA user_version;").fetchone()[0], 3)
+            st = conn.execute("SELECT status FROM tasks WHERE task_id = 'S01-01'").fetchone()[0]
+            audit_cnt = conn.execute("SELECT COUNT(*) FROM command_audit").fetchone()[0]
+            conn.close()
+            self.assertEqual(st, "Ready for QA")
+            self.assertEqual(audit_cnt, 0)
+
+            # Re-running install.sh must be idempotent (no second backup, no migration banner)
+            res2 = run_cmd(
+                [os.path.join(REPO_ROOT, "install.sh"), self.tmp, "-y"],
+                env={"BMC_BACKUP_BASE_DIR": backup_root},
+            )
+            self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+            self.assertNotIn("v2.x -> v3 Migration Detected", res2.stdout)
+            self.assertEqual(len(os.listdir(backup_root)), 1)
+        finally:
+            shutil.rmtree(backup_root, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

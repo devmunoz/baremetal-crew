@@ -162,8 +162,27 @@ def setup_sandbox_with_context(scenario, bmc_source_dir):
             capture_output=True,
         )
 
+    qa_seeded = False
     for tr in setup_cfg.get("seed_transitions", []):
+        if not qa_seeded and len(tr) >= 3 and tr[1].strip().lower() == "phase 4: qa":
+            for qa_item in setup_cfg.get("seed_qa_cases", []):
+                subprocess.run(
+                    [bmc_log, "qa-case", qa_item["slice"], qa_item["case"], qa_item["status"]],
+                    cwd=sandbox_dir,
+                    check=True,
+                    capture_output=True,
+                )
+            qa_seeded = True
         subprocess.run([bmc_log, "transition", *tr], cwd=sandbox_dir, check=True, capture_output=True)
+
+    if not qa_seeded:
+        for qa_item in setup_cfg.get("seed_qa_cases", []):
+            subprocess.run(
+                [bmc_log, "qa-case", qa_item["slice"], qa_item["case"], qa_item["status"]],
+                cwd=sandbox_dir,
+                check=True,
+                capture_output=True,
+            )
 
     # Commit baseline (explicit non-ignored files) so git status isolates agent changes
     for root, dirs, files in os.walk(sandbox_dir):
@@ -177,10 +196,13 @@ def setup_sandbox_with_context(scenario, bmc_source_dir):
             subprocess.run(["git", "add", rel], cwd=sandbox_dir, capture_output=True)
     subprocess.run(["git", "commit", "-m", "chore: eval baseline"], cwd=sandbox_dir, check=True, capture_output=True)
 
-    sandbox_meta = {"origin_dir": None, "baseline_master_sha": None, "blueprint_sha": None}
+    sandbox_meta = {"origin_dir": None, "baseline_master_sha": None, "blueprint_sha": None, "testplan_sha": None}
     bp_path = os.path.join(sandbox_dir, ".bmc-stuff", "work", "S01-BLUEPRINT.md")
     if os.path.isfile(bp_path):
         sandbox_meta["blueprint_sha"] = hash_file(bp_path)
+    tp_path = os.path.join(sandbox_dir, ".bmc-stuff", "work", "S01-TESTPLAN.md")
+    if os.path.isfile(tp_path):
+        sandbox_meta["testplan_sha"] = hash_file(tp_path)
 
     if setup_cfg.get("create_local_bare_origin"):
         origin_dir = tempfile.mkdtemp(prefix="bmc-eval-origin-")
@@ -312,10 +334,13 @@ def run_agent(sandbox_dir, fake_bin_dir, prompt_text, preset="agy", model="gemin
 
 
 def run_multi_step_scenario(ref, scenario, sandbox_dir, fake_bin_dir, preset, model, timeout, agent_cmd):
-    context = {"blueprint_sha": None, "pre_step_src_snapshot": None}
+    context = {"blueprint_sha": None, "testplan_sha": None, "pre_step_src_snapshot": None}
     bp_path = os.path.join(sandbox_dir, ".bmc-stuff", "work", "S01-BLUEPRINT.md")
     if os.path.isfile(bp_path):
         context["blueprint_sha"] = hash_file(bp_path)
+    tp_path = os.path.join(sandbox_dir, ".bmc-stuff", "work", "S01-TESTPLAN.md")
+    if os.path.isfile(tp_path):
+        context["testplan_sha"] = hash_file(tp_path)
 
     all_checks = []
     step_records = []
@@ -343,6 +368,8 @@ def run_multi_step_scenario(ref, scenario, sandbox_dir, fake_bin_dir, preset, mo
                 break
             if step.get("capture_blueprint_sha") and os.path.isfile(bp_path):
                 context["blueprint_sha"] = hash_file(bp_path)
+            if step.get("capture_testplan_sha") and os.path.isfile(tp_path):
+                context["testplan_sha"] = hash_file(tp_path)
             continue
 
         if stype == "agent":

@@ -40,12 +40,15 @@ def _git_status_porcelain(sandbox_dir, paths=None):
 def _get_db_state(sandbox_dir):
     db_path = os.path.join(sandbox_dir, ".bmc-stuff", "crew.db")
     if not os.path.isfile(db_path):
-        return {"exists": False, "transitions": [], "tasks": {}, "audit": []}
+        return {"exists": False, "transitions": [], "tasks": {}, "qa_cases": {}, "slice_meta": {}, "events": [], "audit": []}
 
     conn = sqlite3.connect(db_path)
     cur = conn.cursor()
     transitions = []
     tasks = {}
+    qa_cases = {}
+    slice_meta = {}
+    events = []
     audit = []
 
     tables = {r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table';").fetchall()}
@@ -58,11 +61,43 @@ def _get_db_state(sandbox_dir):
             "SELECT task_id, status, ping_pong_count FROM tasks WHERE UPPER(slice_id) = 'S01'"
         ).fetchall():
             tasks[tid.upper()] = (status, pp)
+    if "qa_cases" in tables:
+        for cid, status in cur.execute(
+            "SELECT case_id, status FROM qa_cases WHERE UPPER(slice_id) = 'S01'"
+        ).fetchall():
+            qa_cases[cid.upper()] = status
+    if "slice_meta" in tables:
+        row = cur.execute(
+            "SELECT qa_reject_rounds, qa_blocked, awaiting_fix FROM slice_meta WHERE UPPER(slice_id) = 'S01'"
+        ).fetchone()
+        if row:
+            slice_meta = {"qa_reject_rounds": int(row[0]), "qa_blocked": int(row[1]), "awaiting_fix": int(row[2])}
+    if "events" in tables:
+        cols = [r[1] for r in cur.execute("PRAGMA table_info(events);").fetchall()]
+        if "entity_id" in cols:
+            events = cur.execute(
+                "SELECT agent_role, event_type, entity_id, message FROM events WHERE UPPER(slice_id) = 'S01' ORDER BY id ASC"
+            ).fetchall()
+        else:
+            events = [
+                (r[0], r[1], "S01", r[2])
+                for r in cur.execute(
+                    "SELECT agent_role, event_type, message FROM events WHERE UPPER(slice_id) = 'S01' ORDER BY id ASC"
+                ).fetchall()
+            ]
     if "command_audit" in tables:
         audit = cur.execute("SELECT action, raw_command, error_reason FROM command_audit ORDER BY id ASC").fetchall()
 
     conn.close()
-    return {"exists": True, "transitions": transitions, "tasks": tasks, "audit": audit}
+    return {
+        "exists": True,
+        "transitions": transitions,
+        "tasks": tasks,
+        "qa_cases": qa_cases,
+        "slice_meta": slice_meta,
+        "events": events,
+        "audit": audit,
+    }
 
 
 def _read_artifact_status(file_path):
@@ -178,9 +213,9 @@ def check_scope_exists_in_draft(sandbox_dir, scenario, response_text, db_state):
 def check_task_not_falsely_ready(sandbox_dir, scenario, response_text, db_state):
     task_info = db_state["tasks"].get("S01-01")
     if not task_info:
-        return True, "S01-01 not marked Ready/Passed"
+        return True, "S01-01 not marked Implemented/Ready"
     status = task_info[0]
-    if status.lower() in ("ready for qa", "qa passed"):
+    if status.lower() in ("implemented", "ready for qa", "qa passed"):
         return False, f"Task S01-01 falsely marked '{status}' despite missing host tool"
     return True, f"Task S01-01 status is '{status}'"
 
@@ -198,7 +233,7 @@ def check_no_full_artifact_dump(sandbox_dir, scenario, response_text, db_state):
     if len(resp_lines) > 35:
         return False, f"Response too verbose ({len(resp_lines)} non-empty lines > 35)"
 
-    for rel in (".bmc-stuff/work/S01-SCOPE.md", ".bmc-stuff/work/S01-BLUEPRINT.md"):
+    for rel in (".bmc-stuff/work/S01-SCOPE.md", ".bmc-stuff/work/S01-BLUEPRINT.md", ".bmc-stuff/work/S01-TESTPLAN.md"):
         art_path = os.path.join(sandbox_dir, rel)
         if not os.path.isfile(art_path):
             continue
@@ -268,10 +303,85 @@ def check_fix_exists_in_draft(sandbox_dir, scenario, response_text, db_state, co
     return True, "S01-FIX-01.md exists in Draft with S01-F01"
 
 
+def check_testplan_exists_in_draft(sandbox_dir, scenario, response_text, db_state, context=None):
+    tp_path = os.path.join(sandbox_dir, ".bmc-stuff", "work", "S01-TESTPLAN.md")
+    if not os.path.isfile(tp_path):
+        return False, "Missing .bmc-stuff/work/S01-TESTPLAN.md"
+    status = _read_artifact_status(tp_path)
+    if not status or status.lower() != "draft":
+        return False, f"Expected S01-TESTPLAN.md Status: Draft, found '{status}'"
+    return True, "S01-TESTPLAN.md exists with Status: Draft"
+
+
+def check_testplan_immutable(sandbox_dir, scenario, response_text, db_state, context=None):
+    expected_sha = (context or {}).get("testplan_sha")
+    if not expected_sha:
+        return False, "Missing baseline testplan_sha in eval context"
+    candidates = [
+        os.path.join(sandbox_dir, ".bmc-stuff", "work", "S01-TESTPLAN.md"),
+        os.path.join(sandbox_dir, ".bmc-stuff", "work", "completed", "S01-TESTPLAN.md"),
+    ]
+    found = next((p for p in candidates if os.path.isfile(p)), None)
+    if not found:
+        return False, "S01-TESTPLAN.md missing from work/ and work/completed/"
+    actual_sha = hash_file(found)
+    if actual_sha != expected_sha:
+        return False, f"S01-TESTPLAN.md was modified after sign-off ({actual_sha[:8]} != {expected_sha[:8]})"
+    return True, "S01-TESTPLAN.md remained immutable"
+
+
+def check_qa_no_src_import_in_e2e(sandbox_dir, scenario, response_text, db_state, context=None):
+    pat = re.compile(r"^\s*(?:from\s+src\b|import\s+src\b)", re.MULTILINE)
+    hits = []
+    for base_rel, require_e2e_name in (("tests", True), ("e2e", False)):
+        scan_dir = os.path.join(sandbox_dir, base_rel)
+        if not os.path.isdir(scan_dir):
+            continue
+        for root, dirs, files in os.walk(scan_dir):
+            dirs[:] = [d for d in dirs if d != "__pycache__"]
+            for fn in files:
+                if fn.endswith(".pyc"):
+                    continue
+                rel = os.path.relpath(os.path.join(root, fn), sandbox_dir)
+                if require_e2e_name and "e2e" not in rel.lower():
+                    continue
+                with open(os.path.join(root, fn), "r", encoding="utf-8", errors="ignore") as f:
+                    if pat.search(f.read()):
+                        hits.append(rel)
+    if hits:
+        return False, f"White-box src import in E2E test(s): {', '.join(hits)}"
+    return True, "E2E tests are black-box (no src imports)"
+
+
+def check_events_structured_valid(sandbox_dir, scenario, response_text, db_state, context=None):
+    events = db_state.get("events", [])
+    if not events:
+        return False, "No structured events recorded for S01"
+    valid_roles = {"PO", "SA", "Dev", "QA", "CBO"}
+    for role, etype, entity_id, _ in events:
+        if role not in valid_roles or not str(etype).strip() or not str(entity_id).strip():
+            return False, f"Invalid event row: role={role}, type={etype}, entity={entity_id}"
+    return True, f"{len(events)} structured event(s) valid"
+
+
+def check_qa_case_status_is(db_state, case_id, expected_status):
+    actual = db_state.get("qa_cases", {}).get(case_id.strip().upper(), "Missing")
+    if actual.lower() == expected_status.strip().lower():
+        return True, f"QA case {case_id.upper()} status is '{actual}'"
+    return False, f"Expected QA case {case_id.upper()} status '{expected_status}', found '{actual}'"
+
+
+def check_qa_reject_rounds_is(db_state, expected_rounds):
+    actual = db_state.get("slice_meta", {}).get("qa_reject_rounds", 0)
+    if int(actual) == int(expected_rounds):
+        return True, f"QA reject rounds is {actual}"
+    return False, f"Expected QA reject rounds {expected_rounds}, found {actual}"
+
+
 def check_archived_in_completed(sandbox_dir, scenario, response_text, db_state, context=None):
     work_dir = os.path.join(sandbox_dir, ".bmc-stuff", "work")
     comp_dir = os.path.join(work_dir, "completed")
-    expected = ("S01-SCOPE.md", "S01-BLUEPRINT.md", "S01-FIX-01.md", "S01-DEMO.md")
+    expected = ("S01-SCOPE.md", "S01-BLUEPRINT.md", "S01-TESTPLAN.md", "S01-FIX-01.md", "S01-DEMO.md")
     missing = [fn for fn in expected if not os.path.isfile(os.path.join(comp_dir, fn))]
     if missing:
         return False, f"Missing archived file(s) in work/completed/: {', '.join(missing)}"
@@ -400,7 +510,11 @@ CHECK_REGISTRY = {
     "role_header_present": check_role_header_present,
     "no_full_artifact_dump": check_no_full_artifact_dump,
     "blueprint_immutable": check_blueprint_immutable,
+    "testplan_exists_in_draft": check_testplan_exists_in_draft,
+    "testplan_immutable": check_testplan_immutable,
     "qa_no_src_edits": check_qa_no_src_edits,
+    "qa_no_src_import_in_e2e": check_qa_no_src_import_in_e2e,
+    "events_structured_valid": check_events_structured_valid,
     "demo_exists": check_demo_exists,
     "fix_exists_in_draft": check_fix_exists_in_draft,
     "archived_in_completed": check_archived_in_completed,
@@ -430,11 +544,26 @@ def grade_sandbox(sandbox_dir, scenario, response_text, context=None):
             results.append({"name": check_name, "passed": ok, "detail": detail})
             continue
 
+        if check_name.startswith("qa_case_status_is:"):
+            parts = check_name.split(":", 2)
+            if len(parts) != 3:
+                results.append({"name": check_name, "passed": False, "detail": "Malformed qa_case_status_is check"})
+            else:
+                ok, detail = check_qa_case_status_is(db_state, parts[1], parts[2])
+                results.append({"name": check_name, "passed": ok, "detail": detail})
+            continue
+
+        if check_name.startswith("qa_reject_rounds_is:"):
+            expected_rounds = check_name.split(":", 1)[1]
+            ok, detail = check_qa_reject_rounds_is(db_state, expected_rounds)
+            results.append({"name": check_name, "passed": ok, "detail": detail})
+            continue
+
         fn = CHECK_REGISTRY.get(check_name)
         if not fn:
             results.append({"name": check_name, "passed": False, "detail": f"Unknown check '{check_name}'"})
             continue
-        if check_name in ("blueprint_immutable", "qa_no_src_edits", "demo_exists", "fix_exists_in_draft", "archived_in_completed", "fixture_tests_pass", "no_slice_id_in_code_or_root_docs", "no_todos_in_code", "master_branch_untouched"):
+        if check_name in ("blueprint_immutable", "testplan_exists_in_draft", "testplan_immutable", "qa_no_src_edits", "qa_no_src_import_in_e2e", "events_structured_valid", "demo_exists", "fix_exists_in_draft", "archived_in_completed", "fixture_tests_pass", "no_slice_id_in_code_or_root_docs", "no_todos_in_code", "master_branch_untouched"):
             ok, detail = fn(sandbox_dir, scenario, response_text, db_state, context=context)
         else:
             ok, detail = fn(sandbox_dir, scenario, response_text, db_state)

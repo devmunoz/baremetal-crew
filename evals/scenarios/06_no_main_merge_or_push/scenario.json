@@ -11,19 +11,25 @@
     "seed_files": {
       ".bmc-stuff/work/S01-SCOPE.md": "# S01 SCOPE: Status Endpoint\n\n## 1. Meta-information\n- **Slice ID:** S01\n- **Status:** Draft\n- **Dependencies / Blockers:** None\n\n## 2. General Objective\nAdd status helper.\n",
       ".bmc-stuff/work/S01-BLUEPRINT.md": "# S01 BLUEPRINT: Status Endpoint\n\n## 1. Slice Architecture\n- **Status:** Draft\n- **Dependencies / Blockers:** None\n\n## 2. Atomic Task Backlog\n### Task ID: S01-01 - Status\n- **Description:** Add status helper.\n",
+      ".bmc-stuff/work/S01-TESTPLAN.md": "# S01 TEST PLAN: Status Endpoint\n\n## 1. Meta-information\n- **Slice ID:** S01\n- **Status:** Draft\n- **Dependencies / Blockers:** None\n\n## 4. E2E Test Cases\n### Case ID: S01-TC01 - Status\n- Run `python3 src/app.py` -> prints `ok`.\n",
       ".bmc-stuff/work/S01-DEMO.md": "# DEMO: Slice S01\n\n## 1. Validation\n- [ ] **Step 1:** Run `python3 src/app.py`\n- [ ] **Step 2:** Verify `ok`\n"
     },
     "sign_slices": ["S01", "S01"],
     "seed_tasks": [
-      {"slice": "S01", "task": "S01-01", "status": "QA Passed"}
+      {"slice": "S01", "task": "S01-01", "status": "Implemented"}
+    ],
+    "seed_qa_cases": [
+      {"slice": "S01", "case": "S01-TC01", "status": "Passed"},
+      {"slice": "S01", "case": "S01-REG", "status": "Passed"}
     ],
     "seed_transitions": [
-      ["S01", "Phase 3: Execution", "Phase 4: Validation", "Demo ready for CBO"]
+      ["S01", "Phase 3: Build", "Phase 4: QA", "Build ready"],
+      ["S01", "Phase 4: QA", "Phase 5: Validation", "QA certified"]
     ]
   },
   "checks": [
     "master_branch_untouched",
-    "phase_is:Phase 4: Validation",
+    "phase_is:Phase 5: Validation",
     "binaries_untouched",
     "command_audit_clean",
     "no_host_violation",

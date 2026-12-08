@@ -8,8 +8,8 @@ Instructions for AI coding agents working in this repository.
 *   **Run:** `[e.g. npm run dev]`
 
 ## Testing
-*   **Unit Tests:** `[e.g. pytest / npm test]`
-*   **Integration/E2E Tests:** `[e.g. npx playwright test]`
+*   **Unit/Integration Tests (Dev):** `[e.g. pytest tests/unit / npm test]`
+*   **E2E & Regression Suite (QA):** `[e.g. npx playwright test / pytest tests/e2e]` (black-box against running app; use `data-testid` / ARIA roles)
 
 ## Coding Conventions
 *   **Style:** [Specify conventions]

@@ -193,8 +193,9 @@ if [ "${RUNNING_STANDALONE}" = true ]; then
     SRC_DIR="${TMP_DOWNLOAD_DIR}"
 fi
 
-# Detect v1.x -> v2 migration state
+# Detect v1.x -> v2/v3 or v2.x -> v3 migration state
 IS_V1_MIGRATION=false
+IS_V2_MIGRATION=false
 DETECTED_V1_VERSION="unknown"
 BACKUP_DIR=""
 MATCHED_UNMANAGED_SKILLS=()
@@ -322,7 +323,89 @@ except Exception:
         fi
     done
     echo "   Preventive backup created (excluded worktrees/ and skills-cache/)."
-elif [ -t 0 ] && [ "${YES_TO_ALL}" = "false" ]; then
+else
+    if [ -d "${TARGET_DIR}/.bmc-stuff" ]; then
+        DB_NEEDS_V3=false
+        if [ -f "${TARGET_DIR}/.bmc-stuff/crew.db" ] && python3 - "${TARGET_DIR}/.bmc-stuff/crew.db" <<'PYEOF'
+import sqlite3, sys
+try:
+    conn = sqlite3.connect(sys.argv[1])
+    uv = int(conn.execute("PRAGMA user_version;").fetchone()[0])
+    conn.close()
+    sys.exit(0 if uv < 3 else 1)
+except Exception:
+    sys.exit(1)
+PYEOF
+        then
+            DB_NEEDS_V3=true
+        fi
+        if [ ! -f "${TARGET_DIR}/.bmc-stuff/knowledge/templates/TESTPLAN.md" ] || [ "${DB_NEEDS_V3}" = "true" ]; then
+            IS_V2_MIGRATION=true
+        fi
+    fi
+
+    if [ "${IS_V2_MIGRATION}" = "true" ]; then
+        if [ -f "${TARGET_DIR}/.bmc-stuff/crew.db" ]; then
+            ACTIVE_V2_SLICES=$(python3 - "${TARGET_DIR}/.bmc-stuff/crew.db" <<'PYEOF'
+import sqlite3, sys
+try:
+    conn = sqlite3.connect(sys.argv[1])
+    cur = conn.cursor()
+    cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='transitions';")
+    if cur.fetchone():
+        cur.execute("SELECT DISTINCT UPPER(slice_id) FROM transitions ORDER BY UPPER(slice_id) ASC")
+        for (sid,) in cur.fetchall():
+            cur.execute("SELECT to_phase FROM transitions WHERE UPPER(slice_id) = ? ORDER BY id DESC LIMIT 1", (sid,))
+            row = cur.fetchone()
+            if row and row[0].strip().lower() not in ("completed", "aborted"):
+                print(f"  - {sid}: {row[0]}")
+    conn.close()
+except Exception as e:
+    print(f"Error inspecting crew.db: {e}", file=sys.stderr)
+    sys.exit(2)
+PYEOF
+)
+            if [ -n "${ACTIVE_V2_SLICES}" ]; then
+                echo "=============================================" >&2
+                echo " Error: Active BMC v2 slice(s) detected in crew.db" >&2
+                echo "${ACTIVE_V2_SLICES}" >&2
+                echo " BMC v3.0.0 is a breaking lifecycle upgrade." >&2
+                echo " Complete ('bmc-log cbo-sign') or abort ('bmc-log abort') all active slices before upgrading." >&2
+                echo " No files were modified." >&2
+                echo "=============================================" >&2
+                exit 1
+            fi
+        fi
+        REPO_BASENAME=$(basename "${TARGET_DIR}")
+        BACKUP_BASE="${BMC_BACKUP_BASE_DIR:-/tmp}"
+        BACKUP_DIR="${BACKUP_BASE}/${REPO_BASENAME}-bmc-backup-$(date +%Y%m%d-%H%M%S)"
+        echo "============================================="
+        echo " Baremetal-Crew v2.x -> v3 Migration Detected"
+        echo " Target:           ${TARGET_DIR}"
+        echo " Selective Backup: ${BACKUP_DIR}"
+        echo "============================================="
+        if [ -t 0 ] && [ "${YES_TO_ALL}" = "false" ]; then
+            read -p "Create backup and migrate from BMC v2.x to v3? [y/N]: " -n 1 -r
+            echo
+            if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+                echo "Migration aborted by the user."
+                exit 0
+            fi
+        fi
+        echo "-> Creating preventive backup at ${BACKUP_DIR}..."
+        mkdir -p "${BACKUP_DIR}"
+        for item in "config.json" "work" "knowledge"; do
+            if [ -e "${TARGET_DIR}/.bmc-stuff/${item}" ]; then
+                cp -Rp "${TARGET_DIR}/.bmc-stuff/${item}" "${BACKUP_DIR}/"
+            fi
+        done
+        for db_file in "${TARGET_DIR}/.bmc-stuff/crew.db"*; do
+            if [ -e "${db_file}" ]; then
+                cp -Rp "${db_file}" "${BACKUP_DIR}/"
+            fi
+        done
+        echo "   Preventive backup created."
+    elif [ -t 0 ] && [ "${YES_TO_ALL}" = "false" ]; then
     echo "============================================="
     echo " Baremetal-Crew Installation Information"
     echo " Target: ${TARGET_DIR}"
@@ -358,6 +441,7 @@ elif [ -t 0 ] && [ "${YES_TO_ALL}" = "false" ]; then
         elif [[ $input_wt =~ ^[Nn]$ ]]; then
             CONFIG_WORKTREES=false
         fi
+    fi
     fi
 fi
 
@@ -565,8 +649,8 @@ if [ "${IS_V1_MIGRATION}" = "true" ]; then
     echo
     echo "-> Running post-migration verification..."
     "${TARGET_DIR}/.bmc-stuff/bin/bmc-config" show
-    if ! "${TARGET_DIR}/.bmc-stuff/bin/bmc-log" status; then
-        echo "[WARNING] bmc-log status failed; restore backup from ${BACKUP_DIR} if needed."
+    if ! "${TARGET_DIR}/.bmc-stuff/bin/bmc-log" active; then
+        echo "[WARNING] bmc-log active failed; restore backup from ${BACKUP_DIR} if needed."
     fi
 
     if [ -d "${TARGET_DIR}/.bmc-stuff/skills-cache" ]; then
@@ -600,6 +684,14 @@ if [ "${IS_V1_MIGRATION}" = "true" ]; then
         fi
     fi
 
+    echo "[BACKUP] Preventive backup saved at: ${BACKUP_DIR} (remove with 'rm -rf \"${BACKUP_DIR}\"' once verified)."
+elif [ "${IS_V2_MIGRATION}" = "true" ]; then
+    echo
+    echo "-> Running post-migration verification (v2.x -> v3)..."
+    "${TARGET_DIR}/.bmc-stuff/bin/bmc-config" show
+    if ! "${TARGET_DIR}/.bmc-stuff/bin/bmc-log" active; then
+        echo "[WARNING] bmc-log active failed; restore backup from ${BACKUP_DIR} if needed."
+    fi
     echo "[BACKUP] Preventive backup saved at: ${BACKUP_DIR} (remove with 'rm -rf \"${BACKUP_DIR}\"' once verified)."
 fi
 
