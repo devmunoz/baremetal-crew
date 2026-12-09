@@ -64,6 +64,8 @@ sequenceDiagram
     end
 ```
 
+> **See v3.0.0 in Action:** Read the step-by-step live case study in [docs/walkthrough-v3.md](docs/walkthrough-v3.md) (backed by [devmunoz/bmc-v3-example-ritmo-vital](https://github.com/devmunoz/bmc-v3-example-ritmo-vital), including a real validation revert, a Playwright-caught JS crash, a round-based QA rejection, and the full SQLite WAL event stream).
+
 ---
 
 ## Installation & Setup
