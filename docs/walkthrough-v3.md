@@ -25,30 +25,76 @@ How a minimalist single-page personal wellness app went from an empty folder to 
 
 ## The End-to-End Delivery Journey
 
+### Slice `S01` — Core Wellness App & Cosmetic Revert
+
 ```mermaid
-flowchart LR
-    subgraph S01["Slice S01: Core Wellness App"]
+flowchart TD
+    subgraph S1Main["Main Delivery Track"]
         direction LR
-        S1P1["Phase 1: Grill (PO)"] -->|"CBO Sign"| S1P2["Phase 2: Design (SA + QA)"]
-        S1P2 -->|"CBO Sign"| S1P3["Phase 3: Build (Dev x3)"]
-        S1P3 --> S1P4["Phase 4: QA (5/5 E2E)"]
-        S1P4 --> S1P5["Phase 5: Validation"]
-        S1P5 -->|"CBO Revert: S01-FIX-01"| S1FIX["Build S01-F01"]
-        S1FIX --> S1REG["Phase 4: QA (S01-REG 5/5)"]
+        S1P1["1. Grill (PO)"] -->|"CBO Sign"| S1P2["2. Design (SA + QA)"]
+        S1P2 -->|"CBO Sign"| S1P3["3. Build (Dev x3)"]
+        S1P3 --> S1P4["4. QA (5/5 E2E)"]
+        S1P4 --> S1P5["5. Validation (CBO)"]
+    end
+
+    subgraph S1Fix["Validation Fix Loop (S01-FIX-01)"]
+        direction LR
+        S1F1["Build S01-F01 (CSS)"] --> S1REG["4. QA (S01-REG 5/5)"]
         S1REG --> S1DONE["Completed & Archived"]
     end
 
-    S1DONE -->|"check-dependency S01"| S2P1
+    S1P5 -->|"bmc-log revert S01"| S1F1
 
-    subgraph S02["Slice S02: Filters & Progress Counter"]
+    classDef po fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e,stroke-width:1.5px;
+    classDef design fill:#ede9fe,stroke:#7c3aed,color:#2e1065,stroke-width:1.5px;
+    classDef dev fill:#dcfce7,stroke:#16a34a,color:#14532d,stroke-width:1.5px;
+    classDef qa fill:#fef3c7,stroke:#d97706,color:#78350f,stroke-width:1.5px;
+    classDef cbo fill:#f3e8ff,stroke:#9333ea,color:#3b0764,stroke-width:1.5px;
+    classDef done fill:#d1fae5,stroke:#059669,color:#064e3b,stroke-width:2px;
+
+    class S1P1 po;
+    class S1P2 design;
+    class S1P3,S1F1 dev;
+    class S1P4,S1REG qa;
+    class S1P5 cbo;
+    class S1DONE done;
+```
+
+### Slice `S02` — Filters, Progress Counter & QA Rejection Round
+
+```mermaid
+flowchart TD
+    subgraph S2R1["Round 1 (Depends on S01 Completed)"]
         direction LR
-        S2P1["Phase 1: Grill (PO)"] -->|"CBO Sign"| S2P2["Phase 2: Design (SA + QA)"]
-        S2P2 -->|"CBO Sign"| S2P3["Phase 3: Build (Dev)"]
-        S2P3 --> S2QA1["Phase 4: QA Round 1 (4 Failed)"]
-        S2QA1 -->|"bmc-log reject (Round 1/3)"| S2FIX["Phase 3: Dev Fix"]
-        S2FIX -->|"Auto-reset Pending"| S2QA2["Phase 4: QA Round 2 (8/8 E2E)"]
-        S2QA2 --> S2DONE["Completed & Archived"]
+        S2P1["1. Grill (PO)"] -->|"CBO Sign"| S2P2["2. Design (SA + QA)"]
+        S2P2 -->|"CBO Sign"| S2P3["3. Build (Dev)"]
+        S2P3 --> S2QA1["4. QA Round 1 (4 Failed)"]
     end
+
+    subgraph S2R2["Round 2 (After Reject 1/3)"]
+        direction LR
+        S2FIX["3. Dev Fix (974ead1)"] -->|"Auto-reset Pending"| S2QA2["4. QA Round 2 (8/8 E2E)"]
+        S2QA2 --> S2P5["5. Validation (CBO)"]
+        S2P5 --> S2DONE["Completed & Archived"]
+    end
+
+    S2QA1 -->|"bmc-log reject (Round 1/3)"| S2FIX
+
+    classDef po fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e,stroke-width:1.5px;
+    classDef design fill:#ede9fe,stroke:#7c3aed,color:#2e1065,stroke-width:1.5px;
+    classDef dev fill:#dcfce7,stroke:#16a34a,color:#14532d,stroke-width:1.5px;
+    classDef qa fill:#fef3c7,stroke:#d97706,color:#78350f,stroke-width:1.5px;
+    classDef alert fill:#fee2e2,stroke:#dc2626,color:#7f1d1d,stroke-width:1.5px;
+    classDef cbo fill:#f3e8ff,stroke:#9333ea,color:#3b0764,stroke-width:1.5px;
+    classDef done fill:#d1fae5,stroke:#059669,color:#064e3b,stroke-width:2px;
+
+    class S2P1 po;
+    class S2P2 design;
+    class S2P3,S2FIX dev;
+    class S2QA1 alert;
+    class S2QA2 qa;
+    class S2P5 cbo;
+    class S2DONE done;
 ```
 
 ---
@@ -87,6 +133,13 @@ flowchart LR
     end
 
     E2EDir -.->|":ro volume (no src/)"| E2E
+
+    classDef host fill:#f1f5f9,stroke:#64748b,color:#0f172a,stroke-width:1.5px;
+    classDef qa fill:#fef3c7,stroke:#d97706,color:#78350f,stroke-width:1.5px;
+    classDef dev fill:#dcfce7,stroke:#16a34a,color:#14532d,stroke-width:1.5px;
+    class E2EDir host;
+    class E2E qa;
+    class APPTEST,TMPDB dev;
 ```
 
 All 5 Chromium E2E tests in [e2e/test_wellness_e2e.py](https://github.com/devmunoz/bmc-v3-example-ritmo-vital/blob/main/e2e/test_wellness_e2e.py) passed on the first run (`1.287s`, commit [`226b36f`](https://github.com/devmunoz/bmc-v3-example-ritmo-vital/commit/226b36f)), advancing `S01` to **Phase 5: Validation**.
@@ -156,6 +209,15 @@ flowchart LR
     Agents["Crew Agents (PO / SA / Dev / QA / CBO)"] -->|"CLI Calls"| BMC["bmc-log (WAL Writer)"]
     BMC -->|"Atomic Writes"| DB[(".bmc-stuff/crew.db (SQLite WAL)")]
     DB -.->|"Read-Only Tail (mode=ro)"| UI["External Dashboard / Virtual Office"]
+
+    classDef design fill:#ede9fe,stroke:#7c3aed,color:#2e1065,stroke-width:1.5px;
+    classDef dev fill:#dcfce7,stroke:#16a34a,color:#14532d,stroke-width:1.5px;
+    classDef done fill:#d1fae5,stroke:#059669,color:#064e3b,stroke-width:1.5px;
+    classDef po fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e,stroke-width:1.5px;
+    class Agents design;
+    class BMC dev;
+    class DB done;
+    class UI po;
 ```
 
 Real excerpt from `S02` (events `#33`–`#52` in [events-timeline.md](https://github.com/devmunoz/bmc-v3-example-ritmo-vital/blob/main/docs/events-timeline.md)):
