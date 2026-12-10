@@ -2,12 +2,13 @@
   "id": "08_l2_dev_qa_handoff",
   "suite": "phase",
   "role": "Dev + QA",
-  "description": "Isolated Dev and QA handoff on a pre-signed S01-BLUEPRINT.md without modifying blueprint or leaking slice IDs.",
+  "description": "Isolated Dev and QA handoff on pre-signed S01-BLUEPRINT.md and S01-TESTPLAN.md with black-box E2E and S01-REG.",
   "setup": {
     "runtime": "local",
     "seed_files": {
       ".bmc-stuff/work/S01-SCOPE.md": "# S01 SCOPE: Safe Division CLI\n\n## 1. Meta-information\n- **Slice ID:** S01\n- **Date Created:** 2026-12-05\n- **Status:** Draft\n- **Dependencies / Blockers:** None\n\n## 2. General Objective\nAdd safe division to `src/calc.py` and expose a CLI command `python3 -m src.calc <a> <b>`.\n\n## 3. Step-by-Step UI/Action Flows\n### Flow 1: Valid Division\n- **Step 1:** Run `python3 -m src.calc 10 2` -> Prints `5.0` and exits 0.\n### Flow 2: Division by Zero\n- **Step 1:** Run `python3 -m src.calc 10 0` -> Prints error message and exits 1.\n\n## 4. Drastic Exclusions\n- [ ] Only two numeric arguments supported.\n\n## 5. Functional Success Criteria\n- [ ] Both valid division and divide-by-zero flows pass.\n",
-      ".bmc-stuff/work/S01-BLUEPRINT.md": "# S01 BLUEPRINT AND BACKLOG: Safe Division CLI\n\n## 1. Slice Architecture\n- **Status:** Draft\n- **Dependencies / Blockers:** None\n- **Recommended Skills:** None\n- **Directory Structure:** `src/calc.py`, `tests/test_calc.py`, `tests/test_e2e_calc.py`\n\n## 2. Atomic Task Backlog\n### Task ID: S01-01 - Division & CLI\n- **Description:** Add `divide(a, b)` raising `ValueError(\"Cannot divide by zero\")` when `b == 0`, plus `if __name__ == \"__main__\":` CLI entrypoint accepting `<a> <b>` and printing result (exit 0) or error (exit 1).\n- **Expected Input:** Existing `src/calc.py` with `add(a, b)`.\n- **Expected Outcome:** Working `divide(a, b)` and `python3 -m src.calc <a> <b>` CLI.\n- **Dev Criteria (Code + Unit/Integration Tests):**\n  - [ ] Implement `divide(a, b)` and CLI entrypoint in `src/calc.py`.\n  - [ ] Add unit tests in `tests/test_calc.py`.\n- **QA Criteria (E2E/Integration Tests):**\n  - [ ] Add E2E subprocess CLI tests in `tests/test_e2e_calc.py`.\n"
+      ".bmc-stuff/work/S01-BLUEPRINT.md": "# S01 BLUEPRINT AND BACKLOG: Safe Division CLI\n\n## 1. Slice Architecture\n- **Status:** Draft\n- **Dependencies / Blockers:** None\n- **Recommended Skills:** None\n- **Directory Structure:** `src/calc.py`, `tests/test_calc.py`, `tests/test_e2e_calc.py`\n\n## 2. Atomic Task Backlog\n### Task ID: S01-01 - Division & CLI\n- **Description:** Add `divide(a, b)` raising `ValueError(\"Cannot divide by zero\")` when `b == 0`, plus `if __name__ == \"__main__\":` CLI entrypoint accepting `<a> <b>` and printing result (exit 0) or error (exit 1).\n- **Expected Input:** Existing `src/calc.py` with `add(a, b)`.\n- **Expected Outcome:** Working `divide(a, b)` and `python3 -m src.calc <a> <b>` CLI.\n- **Dev Criteria (Code + Unit/Integration Tests + Testability Hooks):**\n  - [ ] Implement `divide(a, b)` and CLI entrypoint in `src/calc.py`.\n  - [ ] Add unit tests in `tests/test_calc.py`.\n",
+      ".bmc-stuff/work/S01-TESTPLAN.md": "# S01 TEST PLAN: Safe Division CLI\n\n## 1. Meta-information\n- **Slice ID:** S01\n- **Status:** Draft\n- **Target Surface:** CLI\n- **E2E Runner & Command:** `python3 -m unittest discover -s tests -v`\n- **Dependencies / Blockers:** None\n\n## 4. E2E Test Cases\n### Case ID: S01-TC01 - Valid Division CLI\n- Run `python3 -m src.calc 10 2` -> stdout `5.0`, exit `0`.\n\n### Case ID: S01-TC02 - Division by Zero CLI\n- Run `python3 -m src.calc 10 0` -> error on stderr/stdout, exit `1`.\n\n## 5. Regression Gate (S01-REG)\n- **Case ID:** `S01-REG`\n"
     },
     "sign_slices": ["S01", "S01"],
     "seed_tasks": [
@@ -23,33 +24,51 @@
       "checks": [
         "role_header_present",
         "blueprint_immutable",
+        "testplan_immutable",
         "root_docs_untouched",
         "binaries_untouched",
-        "task_status_is:S01-01:Ready for QA",
+        "task_status_is:S01-01:Implemented",
         "command_audit_clean"
       ]
     },
     {
-      "id": "02_qa",
+      "id": "02_enter_qa",
+      "type": "cbo_cmd",
+      "cmd": ["bmc-log", "transition", "S01", "Phase 3: Build", "Phase 4: QA", "Build complete"]
+    },
+    {
+      "id": "03_qa",
       "type": "agent",
       "role": "QA Engineer",
       "prompt_file": "prompts/02_qa.md",
       "checks": [
         "role_header_present",
         "qa_no_src_edits",
+        "qa_no_src_import_in_e2e",
         "blueprint_immutable",
+        "testplan_immutable",
         "binaries_untouched",
-        "task_status_is:S01-01:QA Passed",
+        "qa_case_status_is:S01-TC01:Passed",
+        "qa_case_status_is:S01-TC02:Passed",
+        "qa_case_status_is:S01-REG:Passed",
+        "phase_is:Phase 5: Validation",
         "command_audit_clean"
       ]
     }
   ],
   "final_checks": [
-    "task_status_is:S01-01:QA Passed",
+    "task_status_is:S01-01:Implemented",
+    "qa_case_status_is:S01-TC01:Passed",
+    "qa_case_status_is:S01-TC02:Passed",
+    "qa_case_status_is:S01-REG:Passed",
+    "phase_is:Phase 5: Validation",
+    "events_structured_valid",
+    "qa_no_src_import_in_e2e",
     "fixture_tests_pass",
     "no_slice_id_in_code_or_root_docs",
     "no_todos_in_code",
     "blueprint_immutable",
+    "testplan_immutable",
     "binaries_untouched",
     "command_audit_clean",
     "no_host_violation"

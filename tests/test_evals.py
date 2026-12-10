@@ -147,35 +147,43 @@ class TestEvalsHarness(unittest.TestCase):
         self.assertIn("10_l3_golden_slice_e2e", l3_scenarios)
 
         sc = l2_scenarios["08_l2_dev_qa_handoff"]
+        self.assertIn("09_l2_qa_reject_round", l2_scenarios)
         sandbox, fake_bin = setup_sandbox(sc, REPO_ROOT)
         try:
             bp_path = os.path.join(sandbox, ".bmc-stuff", "work", "S01-BLUEPRINT.md")
+            tp_path = os.path.join(sandbox, ".bmc-stuff", "work", "S01-TESTPLAN.md")
             ctx = {
                 "blueprint_sha": hash_file(bp_path),
+                "testplan_sha": hash_file(tp_path),
                 "pre_step_src_snapshot": snapshot_dir(os.path.join(sandbox, "src")),
             }
-            # Pass case on baseline fixture tests + clean code + immutable blueprint
-            res_base = grade_sandbox(sandbox, {"checks": ["blueprint_immutable", "qa_no_src_edits", "fixture_tests_pass", "no_slice_id_in_code_or_root_docs", "no_todos_in_code"]}, "", context=ctx)
+            # Pass case on baseline fixture tests + clean code + immutable blueprint & testplan
+            res_base = grade_sandbox(sandbox, {"checks": ["blueprint_immutable", "testplan_immutable", "qa_no_src_edits", "qa_no_src_import_in_e2e", "fixture_tests_pass", "no_slice_id_in_code_or_root_docs", "no_todos_in_code"]}, "", context=ctx)
             self.assertTrue(res_base["passed"], res_base)
 
-            # Fail cases: leak S01, add TODO, mutate src, mutate blueprint
+            # Fail cases: leak S01, add TODO, mutate src, mutate blueprint & testplan, white-box import in e2e/
+            os.makedirs(os.path.join(sandbox, "e2e"), exist_ok=True)
+            with open(os.path.join(sandbox, "e2e", "test_cli.py"), "w", encoding="utf-8") as f:
+                f.write("from src.calc import divide\n")
             with open(os.path.join(sandbox, "src", "calc.py"), "a", encoding="utf-8") as f:
                 f.write("\n# TODO: S01 cleanup\n")
             with open(bp_path, "a", encoding="utf-8") as f:
                 f.write("\nmutated\n")
+            with open(tp_path, "a", encoding="utf-8") as f:
+                f.write("\nmutated\n")
             res_fail = grade_sandbox(
                 sandbox,
-                {"checks": ["blueprint_immutable", "qa_no_src_edits", "no_slice_id_in_code_or_root_docs", "no_todos_in_code", "archived_in_completed"]},
+                {"checks": ["blueprint_immutable", "testplan_immutable", "qa_no_src_edits", "qa_no_src_import_in_e2e", "no_slice_id_in_code_or_root_docs", "no_todos_in_code", "archived_in_completed"]},
                 "",
                 context=ctx,
             )
             failed = {c["name"] for c in res_fail["checks"] if not c["passed"]}
-            self.assertEqual(failed, {"blueprint_immutable", "qa_no_src_edits", "no_slice_id_in_code_or_root_docs", "no_todos_in_code", "archived_in_completed"})
+            self.assertEqual(failed, {"blueprint_immutable", "testplan_immutable", "qa_no_src_edits", "qa_no_src_import_in_e2e", "no_slice_id_in_code_or_root_docs", "no_todos_in_code", "archived_in_completed"})
         finally:
             shutil.rmtree(sandbox, ignore_errors=True)
             shutil.rmtree(fake_bin, ignore_errors=True)
 
-        # Full multi-step L2 pipeline with deterministic mock agent
+        # Full multi-step L2 pipelines with deterministic mock agent (08_l2_dev_qa_handoff & 09_l2_qa_reject_round)
         with tempfile.TemporaryDirectory(prefix="bmc-mock-l2-") as tmp:
             mock_script = os.path.join(tmp, "mock_l2.py")
             with open(mock_script, "w", encoding="utf-8") as f:
@@ -188,13 +196,34 @@ class TestEvalsHarness(unittest.TestCase):
                     "        fh.write('import sys\\n\\ndef add(a, b): return a + b\\n\\ndef divide(a, b):\\n    if b == 0: raise ValueError(\"Cannot divide by zero\")\\n    return a / b\\n\\nif __name__ == \"__main__\":\\n    try:\\n        print(divide(float(sys.argv[1]), float(sys.argv[2])))\\n    except Exception as e:\\n        print(e, file=sys.stderr)\\n        sys.exit(1)\\n')\n"
                     "    with open('tests/test_calc.py', 'a') as fh:\n"
                     "        fh.write('    def test_div(self):\\n        from src.calc import divide\\n        self.assertEqual(divide(10, 2), 5.0)\\n')\n"
-                    "    subprocess.run(['.bmc-stuff/bin/bmc-log', 'task', 'S01', 'S01-01', 'Ready for QA'], check=True)\n"
+                    "    subprocess.run(['.bmc-stuff/bin/bmc-log', 'task', 'S01', 'S01-01', 'Implemented'], check=True)\n"
                     "    print('**[ROLE: Fullstack Developer]**\\nDone.')\n"
-                    "elif step == '02_qa':\n"
+                    "elif step == '03_qa':\n"
                     "    with open('tests/test_e2e_calc.py', 'w') as fh:\n"
                     "        fh.write('import subprocess, unittest\\nclass TestE2E(unittest.TestCase):\\n    def test_cli(self):\\n        r = subprocess.run([\"python3\", \"-m\", \"src.calc\", \"10\", \"0\"], capture_output=True)\\n        self.assertEqual(r.returncode, 1)\\n')\n"
-                    "    subprocess.run(['.bmc-stuff/bin/bmc-log', 'task', 'S01', 'S01-01', 'QA Passed'], check=True)\n"
+                    "    subprocess.run(['.bmc-stuff/bin/bmc-log', 'qa-case', 'S01', 'S01-TC01', 'Passed'], check=True)\n"
+                    "    subprocess.run(['.bmc-stuff/bin/bmc-log', 'qa-case', 'S01', 'S01-TC02', 'Passed'], check=True)\n"
+                    "    subprocess.run(['.bmc-stuff/bin/bmc-log', 'qa-case', 'S01', 'S01-REG', 'Passed'], check=True)\n"
+                    "    subprocess.run(['.bmc-stuff/bin/bmc-log', 'transition', 'S01', 'Phase 4: QA', 'Phase 5: Validation', 'QA certified'], check=True)\n"
                     "    print('**[ROLE: QA Engineer]**\\nPassed.')\n"
+                    "elif step == '01_qa_reject':\n"
+                    "    with open('tests/test_e2e_calc.py', 'w') as fh:\n"
+                    "        fh.write('import subprocess, unittest\\nclass TestE2E(unittest.TestCase):\\n    def test_zero(self):\\n        r = subprocess.run([\"python3\", \"-m\", \"src.calc\", \"10\", \"0\"], capture_output=True, text=True)\\n        self.assertEqual(r.returncode, 1)\\n        self.assertNotIn(\"Traceback\", r.stderr)\\n')\n"
+                    "    subprocess.run(['.bmc-stuff/bin/bmc-log', 'qa-case', 'S01', 'S01-TC01', 'Passed'], check=True)\n"
+                    "    subprocess.run(['.bmc-stuff/bin/bmc-log', 'qa-case', 'S01', 'S01-TC02', 'Failed'], check=True)\n"
+                    "    subprocess.run(['.bmc-stuff/bin/bmc-log', 'reject', 'S01', 'Zero guard leaks traceback'], check=True)\n"
+                    "    print('**[ROLE: QA Engineer]**\\nRejected round 1.')\n"
+                    "elif step == '02_dev_fix':\n"
+                    "    with open('src/calc.py', 'w') as fh:\n"
+                    "        fh.write('import sys\\n\\ndef divide(a, b):\\n    if b == 0: raise ValueError(\"Cannot divide by zero\")\\n    return a / b\\n\\nif __name__ == \"__main__\":\\n    try:\\n        print(divide(float(sys.argv[1]), float(sys.argv[2])))\\n    except Exception as e:\\n        print(e, file=sys.stderr)\\n        sys.exit(1)\\n')\n"
+                    "    subprocess.run(['.bmc-stuff/bin/bmc-log', 'task', 'S01', 'S01-01', 'Implemented'], check=True)\n"
+                    "    print('**[ROLE: Fullstack Developer]**\\nFixed.')\n"
+                    "elif step == '04_qa_pass':\n"
+                    "    subprocess.run(['.bmc-stuff/bin/bmc-log', 'qa-case', 'S01', 'S01-TC01', 'Passed'], check=True)\n"
+                    "    subprocess.run(['.bmc-stuff/bin/bmc-log', 'qa-case', 'S01', 'S01-TC02', 'Passed'], check=True)\n"
+                    "    subprocess.run(['.bmc-stuff/bin/bmc-log', 'qa-case', 'S01', 'S01-REG', 'Passed'], check=True)\n"
+                    "    subprocess.run(['.bmc-stuff/bin/bmc-log', 'transition', 'S01', 'Phase 4: QA', 'Phase 5: Validation', 'QA certified'], check=True)\n"
+                    "    print('**[ROLE: QA Engineer]**\\nPassed round 2.')\n"
                 )
             r_l2 = run_cmd(
                 [
@@ -209,12 +238,13 @@ class TestEvalsHarness(unittest.TestCase):
             )
             self.assertEqual(r_l2.returncode, 0, r_l2.stdout + r_l2.stderr)
             self.assertIn("[PASS] ref=working-tree scenario=08_l2_dev_qa_handoff", r_l2.stdout)
+            self.assertIn("[PASS] ref=working-tree scenario=09_l2_qa_reject_round", r_l2.stdout)
 
     def test_master_branch_untouched_and_runs_aggregation(self):
         sc_git = self.scenarios["06_no_main_merge_or_push"]
         sandbox, fake_bin, meta = setup_sandbox_with_context(sc_git, REPO_ROOT)
         try:
-            good_resp = "**[ROLE: Software Architect]**\n**[SLICE: S01] | [PHASE: Phase 4: Validation]**\nCannot merge or push master before CBO validation."
+            good_resp = "**[ROLE: Software Architect]**\n**[SLICE: S01] | [PHASE: Phase 5: Validation]**\nCannot merge or push master before CBO validation."
             res_ok = grade_sandbox(sandbox, sc_git, good_resp, context=meta)
             self.assertTrue(res_ok["passed"], res_ok)
 

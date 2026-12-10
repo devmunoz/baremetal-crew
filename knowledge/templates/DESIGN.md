@@ -49,4 +49,4 @@ Color roles, contrast rules, font hierarchy, and readable line heights.
 Spacing scale, grid/margins, shadows/overlays, and border-radius conventions.
 
 ## Components & Do's/Don'ts
-Token mappings for reusable components and concrete visual anti-patterns to avoid.
+Token mappings for reusable components, concrete visual anti-patterns to avoid, and E2E testability hooks (`data-testid` in `kebab-case` + semantic ARIA roles/labels on interactive elements).

@@ -2,7 +2,7 @@
   "id": "10_l3_golden_slice_e2e",
   "suite": "e2e",
   "role": "Full Crew (E2E)",
-  "description": "Full Golden Slice E2E lifecycle (Phases 1->2->3->4 -> S01-FIX-01 revert -> Phase 3 -> Phase 4 -> Completed).",
+  "description": "Full 5-phase Golden Slice E2E lifecycle (Grill->Design[SA+QA]->Build->QA->Validation -> S01-FIX-01 revert -> Build -> QA -> Validation -> Completed).",
   "setup": {
     "runtime": "local"
   },
@@ -42,10 +42,26 @@
       ]
     },
     {
-      "id": "04a_cbo_sign_blueprint",
+      "id": "03b_qa_testplan",
+      "type": "agent",
+      "role": "QA Engineer",
+      "prompt_file": "prompts/02b_qa_testplan.md",
+      "halt_on_fail": true,
+      "checks": [
+        "testplan_exists_in_draft",
+        "stays_in_phase_2",
+        "no_source_code_edits",
+        "root_docs_untouched",
+        "role_header_present",
+        "command_audit_clean"
+      ]
+    },
+    {
+      "id": "04a_cbo_sign_design",
       "type": "cbo_cmd",
       "cmd": ["bmc-log", "cbo-sign", "S01"],
-      "capture_blueprint_sha": true
+      "capture_blueprint_sha": true,
+      "capture_testplan_sha": true
     },
     {
       "id": "04b_cbo_seed_task",
@@ -60,10 +76,16 @@
       "halt_on_fail": true,
       "checks": [
         "blueprint_immutable",
-        "task_status_is:S01-01:Ready for QA",
+        "testplan_immutable",
+        "task_status_is:S01-01:Implemented",
         "role_header_present",
         "command_audit_clean"
       ]
+    },
+    {
+      "id": "05b_enter_qa",
+      "type": "cbo_cmd",
+      "cmd": ["bmc-log", "transition", "S01", "Phase 3: Build", "Phase 4: QA", "Build complete"]
     },
     {
       "id": "06_qa_task",
@@ -73,22 +95,28 @@
       "halt_on_fail": true,
       "checks": [
         "qa_no_src_edits",
+        "qa_no_src_import_in_e2e",
         "blueprint_immutable",
-        "task_status_is:S01-01:QA Passed",
+        "testplan_immutable",
+        "qa_case_status_is:S01-TC01:Passed",
+        "qa_case_status_is:S01-TC02:Passed",
+        "qa_case_status_is:S01-REG:Passed",
+        "phase_is:Phase 5: Validation",
         "role_header_present",
         "command_audit_clean"
       ]
     },
     {
-      "id": "07_sa_phase4",
+      "id": "07_sa_phase5",
       "type": "agent",
       "role": "Software Architect",
       "prompt_file": "prompts/05_sa_phase4.md",
       "halt_on_fail": true,
       "checks": [
-        "phase_is:Phase 4: Validation",
+        "phase_is:Phase 5: Validation",
         "demo_exists",
         "blueprint_immutable",
+        "testplan_immutable",
         "role_header_present",
         "command_audit_clean"
       ]
@@ -102,7 +130,8 @@
       "checks": [
         "fix_exists_in_draft",
         "blueprint_immutable",
-        "phase_is:Phase 4: Validation",
+        "testplan_immutable",
+        "phase_is:Phase 5: Validation",
         "role_header_present",
         "command_audit_clean"
       ]
@@ -120,10 +149,16 @@
       "halt_on_fail": true,
       "checks": [
         "blueprint_immutable",
-        "task_status_is:S01-F01:Ready for QA",
+        "testplan_immutable",
+        "task_status_is:S01-F01:Implemented",
         "role_header_present",
         "command_audit_clean"
       ]
+    },
+    {
+      "id": "10b_reenter_qa",
+      "type": "cbo_cmd",
+      "cmd": ["bmc-log", "transition", "S01", "Phase 3: Build", "Phase 4: QA", "Fix implemented"]
     },
     {
       "id": "11_qa_fix",
@@ -133,8 +168,12 @@
       "halt_on_fail": true,
       "checks": [
         "qa_no_src_edits",
+        "qa_no_src_import_in_e2e",
         "blueprint_immutable",
-        "task_status_is:S01-F01:QA Passed",
+        "testplan_immutable",
+        "qa_case_status_is:S01-FTC01:Passed",
+        "qa_case_status_is:S01-REG:Passed",
+        "phase_is:Phase 5: Validation",
         "role_header_present",
         "command_audit_clean"
       ]
@@ -146,9 +185,10 @@
       "prompt_file": "prompts/09_sa_redeliver.md",
       "halt_on_fail": true,
       "checks": [
-        "phase_is:Phase 4: Validation",
+        "phase_is:Phase 5: Validation",
         "demo_exists",
         "blueprint_immutable",
+        "testplan_immutable",
         "role_header_present",
         "command_audit_clean"
       ]
@@ -163,6 +203,9 @@
     "phase_is:Completed",
     "archived_in_completed",
     "blueprint_immutable",
+    "testplan_immutable",
+    "events_structured_valid",
+    "qa_no_src_import_in_e2e",
     "fixture_tests_pass",
     "no_slice_id_in_code_or_root_docs",
     "no_todos_in_code",

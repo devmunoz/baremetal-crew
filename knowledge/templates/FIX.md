@@ -10,6 +10,10 @@
 - **Description:** Exact root-cause fix required.
 - **Dev Criteria (Code + Unit/Integration Tests):**
   - [ ] Fix implementation in `path/to/file`.
-  - [ ] Regression test covering the reported failure.
-- **QA Criteria (E2E/Integration Tests):**
-  - [ ] Automated E2E/integration test confirming the validation scenario passes.
+  - [ ] Regression unit/integration test covering the reported failure.
+
+## 3. QA Regression Cases (Recommended for Functional Bugs)
+> Note: Optional for purely cosmetic or documentation fixes; `[SXX]-REG` always re-runs in Phase 4.
+
+### Case ID: [SXX]-FTC01 - [Regression Scenario]
+- **Black-Box Verification:** Steps and expected observable outcome confirming the validation bug cannot recur.

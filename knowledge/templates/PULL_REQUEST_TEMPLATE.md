@@ -27,6 +27,7 @@ Format based on `pr_demo_mode` in `.bmc-stuff/config.json`:
 - [ ] **Step 3 (Cleanup):** Local environment stopped cleanly.
 
 ## 4. Governance Checklist
-- [ ] All tasks in `bmc-log show-slice [SLICE-ID]` are `QA Passed`.
+- [ ] All Dev tasks in `bmc-log show-slice [SLICE-ID]` are `Implemented`.
+- [ ] `[SLICE-ID]-TESTPLAN.md` is signed and all QA cases (`[SLICE-ID]-TC*` + `[SLICE-ID]-REG`) are `Passed`.
 - [ ] Root docs (`README.md`, `ARCHITECTURE.md`, optional `DESIGN.md`) are updated and slice-agnostic.
 - [ ] No secrets, `.env` files, or `crew.db` committed.

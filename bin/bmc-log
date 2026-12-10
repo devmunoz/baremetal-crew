@@ -44,9 +44,10 @@ WORK_DIR = os.path.join(BMC_STUFF_DIR, "work")
 CONFIG_PATH = os.path.join(BMC_STUFF_DIR, "config.json")
 
 PHASE_1 = "Phase 1: Grill"
-PHASE_2 = "Phase 2: Breakdown"
-PHASE_3 = "Phase 3: Execution"
-PHASE_4 = "Phase 4: Validation"
+PHASE_2 = "Phase 2: Design"
+PHASE_3 = "Phase 3: Build"
+PHASE_4 = "Phase 4: QA"
+PHASE_5 = "Phase 5: Validation"
 PHASE_COMPLETED = "Completed"
 PHASE_ABORTED = "Aborted"
 
@@ -55,6 +56,7 @@ CANONICAL_PHASES = {
     PHASE_2.lower(): PHASE_2,
     PHASE_3.lower(): PHASE_3,
     PHASE_4.lower(): PHASE_4,
+    PHASE_5.lower(): PHASE_5,
     PHASE_COMPLETED.lower(): PHASE_COMPLETED,
     PHASE_ABORTED.lower(): PHASE_ABORTED,
 }
@@ -62,10 +64,33 @@ CANONICAL_PHASES = {
 VALID_TASK_STATUSES = {
     "pending": "Pending",
     "in development": "In Development",
-    "ready for qa": "Ready for QA",
+    "implemented": "Implemented",
     "pending correction": "Pending Correction",
-    "qa passed": "QA Passed",
     "blocked": "Blocked",
+}
+
+RETIRED_TASK_STATUSES = ("ready for qa", "qa passed")
+
+VALID_QA_STATUSES = {
+    "pending": "Pending",
+    "passed": "Passed",
+    "failed": "Failed",
+}
+
+CANONICAL_ROLES = {
+    "po": "PO",
+    "sa": "SA",
+    "dev": "Dev",
+    "qa": "QA",
+    "cbo": "CBO",
+}
+
+TASK_EVENT_TYPES = {
+    "Pending": ("SA", "TASK_REGISTERED"),
+    "In Development": ("Dev", "TASK_STARTED"),
+    "Implemented": ("Dev", "TASK_IMPLEMENTED"),
+    "Pending Correction": ("SA", "TASK_REOPENED"),
+    "Blocked": ("Dev", "TASK_BLOCKED"),
 }
 
 
@@ -77,12 +102,97 @@ def norm_task(task_id):
     return task_id.strip().upper()
 
 
+def norm_case(case_id):
+    return case_id.strip().upper()
+
+
+def norm_role(role_str):
+    return CANONICAL_ROLES.get(role_str.strip().lower())
+
+
 def get_conn():
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA busy_timeout=10000;")
     return conn
+
+
+def is_completed_phase(phase):
+    return phase.strip().lower() == "completed"
+
+
+def is_terminal_phase(phase):
+    return phase.strip().lower() in ("completed", "aborted")
+
+
+def get_max_ping_pong():
+    if os.path.isfile(CONFIG_PATH):
+        try:
+            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            val = int(data.get("max_ping_pong", 3))
+            if val >= 1:
+                return val
+        except Exception:
+            pass
+    return 3
+
+
+def log_command_error(action, error_reason):
+    try:
+        conn = get_conn()
+        cursor = conn.cursor()
+        raw_cmd = " ".join(sys.argv)
+        cursor.execute(
+            "INSERT INTO command_audit (raw_command, action, error_reason) VALUES (?, ?, ?)",
+            (raw_cmd, str(action), str(error_reason)),
+        )
+        conn.commit()
+        conn.close()
+    except Exception:
+        pass
+
+
+def fail_cli(action, message):
+    log_command_error(action, message)
+    print(f"Error: {message}")
+    sys.exit(1)
+
+
+def find_work_file(filename):
+    if not os.path.isdir(WORK_DIR):
+        return None
+    direct = os.path.join(WORK_DIR, filename)
+    if os.path.isfile(direct):
+        return direct
+    target_upper = filename.upper()
+    for entry in sorted(os.listdir(WORK_DIR)):
+        full = os.path.join(WORK_DIR, entry)
+        if os.path.isfile(full) and entry.upper() == target_upper:
+            return full
+    return None
+
+
+def parse_case_ids_from_markdown(file_path, slice_id, prefix):
+    """Extract case IDs strictly from '### Case ID: ...' headers."""
+    if not file_path or not os.path.isfile(file_path):
+        return []
+    s_id = norm_slice(slice_id)
+    with open(file_path, "r", encoding="utf-8") as f:
+        content = f.read()
+    pattern = re.compile(
+        rf"^[ \t]*###[ \t]+Case[ \t]+ID:[ \t]+[\[`]?({re.escape(s_id)}-{re.escape(prefix)}\d+)[\]`]?\b",
+        re.IGNORECASE | re.MULTILINE,
+    )
+    cases = []
+    seen = set()
+    for cid in pattern.findall(content):
+        c_up = cid.upper()
+        if c_up not in seen:
+            seen.add(c_up)
+            cases.append(c_up)
+    return cases
 
 
 def init_db():
@@ -144,9 +254,17 @@ def init_db():
         timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
         agent_role TEXT NOT NULL,
         event_type TEXT NOT NULL,
-        message TEXT NOT NULL
+        message TEXT NOT NULL,
+        entity_id TEXT NOT NULL DEFAULT ''
     );
     """)
+
+    cursor.execute("PRAGMA table_info(events);")
+    event_cols = [row[1] for row in cursor.fetchall()]
+    if "entity_id" not in event_cols:
+        cursor.execute("ALTER TABLE events ADD COLUMN entity_id TEXT NOT NULL DEFAULT '';")
+
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_events_slice_id ON events(slice_id, id);")
 
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS command_audit (
@@ -158,50 +276,59 @@ def init_db():
     );
     """)
 
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS qa_cases (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        slice_id TEXT NOT NULL,
+        case_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(slice_id, case_id)
+    );
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS slice_meta (
+        slice_id TEXT PRIMARY KEY,
+        qa_reject_rounds INTEGER NOT NULL DEFAULT 0,
+        qa_blocked INTEGER NOT NULL DEFAULT 0,
+        awaiting_fix INTEGER NOT NULL DEFAULT 0,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+    """)
+
     conn.commit()
-    conn.close()
 
+    cursor.execute("PRAGMA user_version;")
+    user_version = int(cursor.fetchone()[0])
+    if user_version < 3:
+        cursor.execute("SELECT DISTINCT UPPER(slice_id) FROM transitions ORDER BY UPPER(slice_id) ASC")
+        slice_ids = [row[0] for row in cursor.fetchall()]
 
-def is_completed_phase(phase):
-    return phase.strip().lower() == "completed"
+        active_legacy = []
+        for s_id in slice_ids:
+            cursor.execute(
+                "SELECT to_phase FROM transitions WHERE UPPER(slice_id) = ? ORDER BY id DESC LIMIT 1",
+                (s_id,),
+            )
+            row = cursor.fetchone()
+            if row and not is_terminal_phase(row[0]):
+                active_legacy.append((s_id, row[0]))
 
+        if active_legacy:
+            conn.close()
+            active_str = ", ".join(f"{sid} ({ph})" for sid, ph in active_legacy)
+            print(
+                f"Error: Cannot migrate crew.db to BMC v3 with active slice(s): {active_str}. "
+                "Complete ('bmc-log cbo-sign') or abort ('bmc-log abort') all active slices on v2 before upgrading."
+            )
+            sys.exit(1)
 
-def is_terminal_phase(phase):
-    return phase.strip().lower() in ("completed", "aborted")
-
-
-def get_max_ping_pong():
-    if os.path.isfile(CONFIG_PATH):
-        try:
-            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            val = int(data.get("max_ping_pong", 3))
-            if val >= 1:
-                return val
-        except Exception:
-            pass
-    return 3
-
-
-def log_command_error(action, error_reason):
-    try:
-        conn = get_conn()
-        cursor = conn.cursor()
-        raw_cmd = " ".join(sys.argv)
-        cursor.execute(
-            "INSERT INTO command_audit (raw_command, action, error_reason) VALUES (?, ?, ?)",
-            (raw_cmd, str(action), str(error_reason)),
-        )
+        cursor.execute("BEGIN IMMEDIATE;")
+        cursor.execute("PRAGMA user_version = 3;")
         conn.commit()
-        conn.close()
-    except Exception:
-        pass
 
-
-def fail_cli(action, message):
-    log_command_error(action, message)
-    print(f"Error: {message}")
-    sys.exit(1)
+    conn.close()
 
 
 def get_current_phase(slice_id):
@@ -215,20 +342,6 @@ def get_current_phase(slice_id):
     row = cursor.fetchone()
     conn.close()
     return row[0] if row else "Not Started"
-
-
-def find_work_file(filename):
-    if not os.path.isdir(WORK_DIR):
-        return None
-    direct = os.path.join(WORK_DIR, filename)
-    if os.path.isfile(direct):
-        return direct
-    target_upper = filename.upper()
-    for entry in sorted(os.listdir(WORK_DIR)):
-        full = os.path.join(WORK_DIR, entry)
-        if os.path.isfile(full) and entry.upper() == target_upper:
-            return full
-    return None
 
 
 def read_header_section(file_path):
@@ -251,8 +364,8 @@ def get_artifact_status(file_path):
     return match.group(1).strip()
 
 
-def update_artifact_status(file_path, expected_statuses=("draft", "signed")):
-    content, parts = read_header_section(file_path)
+def validate_artifact_status(file_path, expected_statuses=("draft", "signed")):
+    _, parts = read_header_section(file_path)
     header_section = parts[0]
     match = re.search(
         r"^[ \t]*[-*][ \t]+\*\*Status:\*\*[ \t]+([^\r\n]+)",
@@ -261,14 +374,19 @@ def update_artifact_status(file_path, expected_statuses=("draft", "signed")):
     )
     if not match:
         raise ValueError(f"Missing '- **Status:**' row in {file_path}")
-
     raw_status = match.group(1).strip()
-    status_lower = raw_status.lower()
-    if status_lower not in expected_statuses:
+    if raw_status.lower() not in expected_statuses:
         expected_str = "' or '".join(s.capitalize() for s in expected_statuses)
         raise ValueError(f"Invalid status '{raw_status}' in {file_path}. Expected '{expected_str}'.")
+    return raw_status
 
-    if status_lower == "draft":
+
+def update_artifact_status(file_path, expected_statuses=("draft", "signed")):
+    validate_artifact_status(file_path, expected_statuses=expected_statuses)
+    content, parts = read_header_section(file_path)
+    header_section = parts[0]
+    raw_status = get_artifact_status(file_path)
+    if raw_status.lower() == "draft":
         updated_header = re.sub(
             r"^([ \t]*[-*][ \t]+\*\*Status:\*\*[ \t]+)Draft[ \t]*$",
             r"\g<1>Signed",
@@ -288,7 +406,7 @@ def parse_artifact_dependencies(slice_id):
     s_id = norm_slice(slice_id)
     deps = []
     seen = set()
-    for doc_type in ("SCOPE", "BLUEPRINT"):
+    for doc_type in ("SCOPE", "BLUEPRINT", "TESTPLAN"):
         file_path = find_work_file(f"{s_id}-{doc_type}.md")
         if not file_path:
             continue
@@ -349,6 +467,101 @@ def archive_slice_files(slice_id, subdir):
     print(f"[ARCHIVE] Moved {len(moved)} file(s) for slice {s_id} to work/{subdir}/ ({', '.join(moved)})")
 
 
+def log_event(slice_id, agent_role, event_type, message, entity_id=None, strict_role=False):
+    s_id = norm_slice(slice_id)
+    canonical_role = norm_role(agent_role)
+    if not canonical_role:
+        if strict_role:
+            allowed = ", ".join(CANONICAL_ROLES.values())
+            fail_cli("event", f"Invalid agent_role '{agent_role}'. Allowed: {allowed}.")
+        canonical_role = agent_role.strip()
+    ent = entity_id.strip().upper() if entity_id else s_id
+    conn = get_conn()
+    cursor = conn.cursor()
+    cursor.execute(
+        "INSERT INTO events (slice_id, agent_role, event_type, message, entity_id) VALUES (?, ?, ?, ?, ?)",
+        (s_id, canonical_role, event_type.strip().upper(), message, ent),
+    )
+    conn.commit()
+    conn.close()
+    print(f"[EVENT] {s_id} | {canonical_role} | {event_type.strip().upper()} | {ent} | {message}")
+
+
+def ensure_slice_meta(slice_id):
+    s_id = norm_slice(slice_id)
+    conn = get_conn()
+    cursor = conn.cursor()
+    cursor.execute(
+        "INSERT OR IGNORE INTO slice_meta (slice_id, qa_reject_rounds, qa_blocked, awaiting_fix) VALUES (?, 0, 0, 0)",
+        (s_id,),
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_slice_meta(slice_id):
+    s_id = norm_slice(slice_id)
+    conn = get_conn()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT qa_reject_rounds, qa_blocked, awaiting_fix FROM slice_meta WHERE slice_id = ?",
+        (s_id,),
+    )
+    row = cursor.fetchone()
+    conn.close()
+    if not row:
+        return {"qa_reject_rounds": 0, "qa_blocked": 0, "awaiting_fix": 0}
+    return {"qa_reject_rounds": int(row[0]), "qa_blocked": int(row[1]), "awaiting_fix": int(row[2])}
+
+
+def get_slice_tasks(slice_id):
+    s_id = norm_slice(slice_id)
+    conn = get_conn()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT task_id, status, ping_pong_count FROM tasks WHERE UPPER(slice_id) = ? ORDER BY id ASC",
+        (s_id,),
+    )
+    rows = cursor.fetchall()
+    conn.close()
+    return rows
+
+
+def get_slice_qa_cases(slice_id):
+    s_id = norm_slice(slice_id)
+    conn = get_conn()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT case_id, status, updated_at FROM qa_cases WHERE UPPER(slice_id) = ? ORDER BY id ASC",
+        (s_id,),
+    )
+    rows = cursor.fetchall()
+    conn.close()
+    return rows
+
+
+def seed_qa_cases_from_testplan(slice_id):
+    s_id = norm_slice(slice_id)
+    tp_file = find_work_file(f"{s_id}-TESTPLAN.md")
+    tc_ids = parse_case_ids_from_markdown(tp_file, s_id, "TC")
+    all_ids = tc_ids + [f"{s_id}-REG"]
+
+    conn = get_conn()
+    cursor = conn.cursor()
+    inserted = []
+    for cid in all_ids:
+        cursor.execute(
+            "INSERT OR IGNORE INTO qa_cases (slice_id, case_id, status) VALUES (?, ?, 'Pending')",
+            (s_id, cid),
+        )
+        if cursor.rowcount > 0:
+            inserted.append(cid)
+    conn.commit()
+    conn.close()
+    ensure_slice_meta(s_id)
+    return inserted
+
+
 def insert_transition(slice_id, from_phase, to_phase, details):
     s_id = norm_slice(slice_id)
     conn = get_conn()
@@ -367,86 +580,109 @@ def insert_transition(slice_id, from_phase, to_phase, details):
         archive_slice_files(s_id, "aborted")
 
 
-def get_slice_tasks(slice_id):
+def find_signed_fix_files(slice_id):
+    if not os.path.isdir(WORK_DIR):
+        return []
     s_id = norm_slice(slice_id)
-    conn = get_conn()
-    cursor = conn.cursor()
-    cursor.execute(
-        "SELECT task_id, status, ping_pong_count FROM tasks WHERE UPPER(slice_id) = ? ORDER BY id ASC",
-        (s_id,),
-    )
-    rows = cursor.fetchall()
-    conn.close()
-    return rows
+    pattern = re.compile(rf"^{re.escape(s_id)}-FIX-(\d+)\.md$", re.IGNORECASE)
+    matches = []
+    for entry in os.listdir(WORK_DIR):
+        full = os.path.join(WORK_DIR, entry)
+        if os.path.isfile(full):
+            m = pattern.match(entry)
+            if m:
+                st = get_artifact_status(full)
+                if st and st.lower() == "signed":
+                    matches.append((int(m.group(1)), full))
+    matches.sort(key=lambda item: item[0])
+    return [item[1] for item in matches]
 
 
-def log_event(slice_id, agent_role, event_type, message):
+def find_latest_fix_file(slice_id):
+    if not os.path.isdir(WORK_DIR):
+        return None
     s_id = norm_slice(slice_id)
-    conn = get_conn()
-    cursor = conn.cursor()
-    cursor.execute(
-        "INSERT INTO events (slice_id, agent_role, event_type, message) VALUES (?, ?, ?, ?)",
-        (s_id, agent_role, event_type, message),
-    )
-    conn.commit()
-    conn.close()
-    print(f"[EVENT] {s_id} | {agent_role} | {event_type} | {message}")
+    pattern = re.compile(rf"^{re.escape(s_id)}-FIX-(\d+)\.md$", re.IGNORECASE)
+    matches = []
+    for entry in os.listdir(WORK_DIR):
+        full = os.path.join(WORK_DIR, entry)
+        if os.path.isfile(full):
+            m = pattern.match(entry)
+            if m:
+                matches.append((int(m.group(1)), full))
+    if not matches:
+        return None
+    matches.sort(key=lambda item: item[0])
+    return matches[-1][1]
 
 
-def apply_rejection(slice_id, task_id, reason, emit_event=True):
+def verify_qa_ready_for_validation(slice_id, action):
+    s_id = norm_slice(slice_id)
+    meta = get_slice_meta(s_id)
+    if meta["qa_blocked"]:
+        fail_cli(action, f"Slice {s_id} is QA Blocked ({meta['qa_reject_rounds']}/{get_max_ping_pong()} rounds). Use 'bmc-log unblock {s_id} \"<reason>\"' after CBO authorization.")
+
+    tasks = get_slice_tasks(s_id)
+    if not tasks:
+        fail_cli(action, f"Cannot advance {s_id}: no Dev tasks logged.")
+    not_impl = [f"{t[0]} ({t[1]})" for t in tasks if t[1] != "Implemented"]
+    if not_impl:
+        fail_cli(action, f"Cannot advance {s_id}: Dev tasks not Implemented: {', '.join(not_impl)}.")
+
+    tp_file = find_work_file(f"{s_id}-TESTPLAN.md")
+    if not tp_file:
+        fail_cli(action, f"Missing required test plan {s_id}-TESTPLAN.md.")
+    tp_status = get_artifact_status(tp_file)
+    if not tp_status or tp_status.lower() != "signed":
+        fail_cli(action, f"{s_id}-TESTPLAN.md must have '- **Status:** Signed' (found: '{tp_status}').")
+
+    qa_cases = get_slice_qa_cases(s_id)
+    qa_map = {cid.upper(): status for cid, status, _ in qa_cases}
+
+    expected_cases = parse_case_ids_from_markdown(tp_file, s_id, "TC")
+    for fix_file in find_signed_fix_files(s_id):
+        for fcid in parse_case_ids_from_markdown(fix_file, s_id, "FTC"):
+            if fcid not in expected_cases:
+                expected_cases.append(fcid)
+    reg_id = f"{s_id}-REG"
+    if reg_id not in expected_cases:
+        expected_cases.append(reg_id)
+
+    missing = [cid for cid in expected_cases if cid not in qa_map]
+    if missing:
+        fail_cli(action, f"Missing required QA case(s) in crew.db for {s_id}: {', '.join(missing)}.")
+
+    not_passed = [f"{cid} ({st})" for cid, st, _ in qa_cases if st != "Passed"]
+    if not_passed:
+        fail_cli(action, f"Cannot advance {s_id}: QA cases not Passed: {', '.join(not_passed)}.")
+
+
+def cmd_task(slice_id, task_id, status_arg, role_override=None):
     s_id = norm_slice(slice_id)
     t_id = norm_task(task_id)
-    max_pp = get_max_ping_pong()
-
-    conn = get_conn()
-    cursor = conn.cursor()
-    cursor.execute(
-        "SELECT id, ping_pong_count FROM tasks WHERE UPPER(slice_id) = ? AND UPPER(task_id) = ?",
-        (s_id, t_id),
-    )
-    row = cursor.fetchone()
-    current_pp = int(row[1]) if row else 0
-    new_pp = current_pp + 1
-
-    if new_pp >= max_pp:
-        new_status = "Blocked"
-    else:
-        new_status = "Pending Correction"
-
-    if row:
-        cursor.execute(
-            "UPDATE tasks SET status = ?, ping_pong_count = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-            (new_status, new_pp, row[0]),
+    current_phase = get_current_phase(s_id)
+    if is_terminal_phase(current_phase):
+        fail_cli("task", f"Cannot modify slice {s_id}: already in terminal phase '{current_phase}'.")
+    low_status = status_arg.strip().lower()
+    if low_status in RETIRED_TASK_STATUSES:
+        fail_cli(
+            "task",
+            f"Task status '{status_arg}' was retired in BMC v3. Use 'Implemented' for Dev tasks and 'bmc-log qa-case' for Phase 4 QA.",
         )
-    else:
-        cursor.execute(
-            "INSERT INTO tasks (slice_id, task_id, status, ping_pong_count) VALUES (?, ?, ?, ?)",
-            (s_id, t_id, new_status, new_pp),
-        )
-    conn.commit()
-    conn.close()
 
-    if new_status == "Blocked":
-        print(f"[BLOCKED] {s_id} - {t_id}: Blocked (Ping-Pong: {new_pp}/{max_pp})")
-        if emit_event:
-            log_event(s_id, "QA", "PING_PONG_EXCEEDED", f"Task {t_id} blocked ({new_pp}/{max_pp}): {reason}")
-    else:
-        print(f"[REJECT] {s_id} - {t_id}: Pending Correction (Ping-Pong: {new_pp}/{max_pp})")
-        if emit_event:
-            log_event(s_id, "QA", "REJECT_QA", f"Task {t_id} rejected ({new_pp}/{max_pp}): {reason}")
-
-
-def cmd_task(slice_id, task_id, status_arg):
-    s_id = norm_slice(slice_id)
-    t_id = norm_task(task_id)
-    canonical_status = VALID_TASK_STATUSES.get(status_arg.strip().lower())
+    canonical_status = VALID_TASK_STATUSES.get(low_status)
     if not canonical_status:
         valid_list = ", ".join(VALID_TASK_STATUSES.values())
         fail_cli("task", f"Invalid task status '{status_arg}'. Allowed: {valid_list}.")
 
-    if canonical_status == "Pending Correction":
-        apply_rejection(s_id, t_id, "Marked Pending Correction via task command", emit_event=True)
-        return
+    default_role, event_type = TASK_EVENT_TYPES[canonical_status]
+    if role_override:
+        event_role = norm_role(role_override)
+        if not event_role:
+            allowed = ", ".join(CANONICAL_ROLES.values())
+            fail_cli("task", f"Invalid --role '{role_override}'. Allowed: {allowed}.")
+    else:
+        event_role = default_role
 
     conn = get_conn()
     cursor = conn.cursor()
@@ -467,9 +703,121 @@ def cmd_task(slice_id, task_id, status_arg):
             "INSERT INTO tasks (slice_id, task_id, status, ping_pong_count) VALUES (?, ?, ?, 0)",
             (s_id, t_id, canonical_status),
         )
+
+    cursor.execute(
+        "INSERT OR IGNORE INTO slice_meta (slice_id, qa_reject_rounds, qa_blocked, awaiting_fix) VALUES (?, 0, 0, 0)",
+        (s_id,),
+    )
+    if canonical_status == "Implemented":
+        cursor.execute(
+            "UPDATE slice_meta SET awaiting_fix = 0, updated_at = CURRENT_TIMESTAMP WHERE slice_id = ?",
+            (s_id,),
+        )
     conn.commit()
     conn.close()
-    print(f"[TASK] {s_id} - {t_id}: {canonical_status} (Ping-Pong: {pp})")
+
+    print(f"[TASK] {s_id} - {t_id}: {canonical_status}")
+    log_event(s_id, event_role, event_type, f"Task {t_id} -> {canonical_status}", entity_id=t_id)
+
+
+def cmd_qa_case(slice_id, case_id, status_arg):
+    s_id = norm_slice(slice_id)
+    c_id = norm_case(case_id)
+    current_phase = get_current_phase(s_id)
+    if is_terminal_phase(current_phase):
+        fail_cli("qa-case", f"Cannot modify slice {s_id}: already in terminal phase '{current_phase}'.")
+    if not re.match(rf"^{re.escape(s_id)}-(?:TC\d+|FTC\d+|REG)$", c_id):
+        fail_cli("qa-case", f"Invalid QA case ID '{case_id}' for {s_id}. Expected {s_id}-TC<N>, {s_id}-FTC<N>, or {s_id}-REG.")
+
+    canonical_status = VALID_QA_STATUSES.get(status_arg.strip().lower())
+    if not canonical_status:
+        valid_list = ", ".join(VALID_QA_STATUSES.values())
+        fail_cli("qa-case", f"Invalid QA case status '{status_arg}'. Allowed: {valid_list}.")
+
+    conn = get_conn()
+    cursor = conn.cursor()
+    cursor.execute(
+        """
+        INSERT INTO qa_cases (slice_id, case_id, status, updated_at)
+        VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(slice_id, case_id) DO UPDATE SET
+            status = excluded.status,
+            updated_at = CURRENT_TIMESTAMP
+        """,
+        (s_id, c_id, canonical_status),
+    )
+    conn.commit()
+    conn.close()
+
+    is_reg = c_id == f"{s_id}-REG"
+    prefix = "REGRESSION" if is_reg else "QA_CASE"
+    event_type = f"{prefix}_{canonical_status.upper()}"
+    print(f"[QA-CASE] {s_id} - {c_id}: {canonical_status}")
+    log_event(s_id, "QA", event_type, f"Case {c_id} -> {canonical_status}", entity_id=c_id)
+
+
+def cmd_reject(slice_id, reason):
+    s_id = norm_slice(slice_id)
+    current_phase = get_current_phase(s_id)
+    if current_phase != PHASE_4:
+        fail_cli("reject", f"Reject is allowed only in '{PHASE_4}'. Current phase for {s_id}: {current_phase}.")
+
+    ensure_slice_meta(s_id)
+    meta = get_slice_meta(s_id)
+    if meta["qa_blocked"]:
+        fail_cli("reject", f"Slice {s_id} is already QA Blocked. Use 'bmc-log unblock {s_id} \"<reason>\"' after CBO authorization.")
+
+    max_pp = get_max_ping_pong()
+    new_rounds = meta["qa_reject_rounds"] + 1
+    failed_cases = [cid for cid, st, _ in get_slice_qa_cases(s_id) if st == "Failed"]
+    failed_note = f" [Failed: {', '.join(failed_cases)}]" if failed_cases else ""
+    full_reason = f"{reason}{failed_note}"
+
+    conn = get_conn()
+    cursor = conn.cursor()
+    if new_rounds >= max_pp:
+        cursor.execute(
+            "UPDATE slice_meta SET qa_reject_rounds = ?, qa_blocked = 1, updated_at = CURRENT_TIMESTAMP WHERE slice_id = ?",
+            (new_rounds, s_id),
+        )
+        conn.commit()
+        conn.close()
+        print(f"[BLOCKED] {s_id}: QA Blocked (Round {new_rounds}/{max_pp})")
+        log_event(s_id, "QA", "QA_BLOCKED", f"QA blocked ({new_rounds}/{max_pp}): {full_reason}", entity_id=s_id)
+    else:
+        cursor.execute(
+            "UPDATE slice_meta SET qa_reject_rounds = ?, awaiting_fix = 1, updated_at = CURRENT_TIMESTAMP WHERE slice_id = ?",
+            (new_rounds, s_id),
+        )
+        conn.commit()
+        conn.close()
+        print(f"[REJECT] {s_id}: Returned to {PHASE_3} (Round {new_rounds}/{max_pp})")
+        log_event(s_id, "QA", "QA_REJECTED", f"QA rejected ({new_rounds}/{max_pp}): {full_reason}", entity_id=s_id)
+        insert_transition(s_id, PHASE_4, PHASE_3, f"QA rejected (Round {new_rounds}/{max_pp}): {full_reason}")
+
+
+def cmd_unblock(slice_id, reason):
+    s_id = norm_slice(slice_id)
+    current_phase = get_current_phase(s_id)
+    if current_phase != PHASE_4:
+        fail_cli("unblock", f"Unblock is allowed only in '{PHASE_4}'. Current phase for {s_id}: {current_phase}.")
+
+    meta = get_slice_meta(s_id)
+    if not meta["qa_blocked"]:
+        fail_cli("unblock", f"Slice {s_id} is not QA Blocked.")
+
+    conn = get_conn()
+    cursor = conn.cursor()
+    cursor.execute(
+        "UPDATE slice_meta SET qa_reject_rounds = 0, qa_blocked = 0, awaiting_fix = 1, updated_at = CURRENT_TIMESTAMP WHERE slice_id = ?",
+        (s_id,),
+    )
+    conn.commit()
+    conn.close()
+
+    print(f"[UNBLOCK] {s_id}: QA unblocked by CBO; returned to {PHASE_3}")
+    log_event(s_id, "CBO", "QA_UNBLOCKED", f"QA unblocked by CBO: {reason}", entity_id=s_id)
+    insert_transition(s_id, PHASE_4, PHASE_3, f"QA unblocked by CBO: {reason}")
 
 
 def cmd_cbo_sign(slice_id, custom_details=None):
@@ -491,67 +839,60 @@ def cmd_cbo_sign(slice_id, custom_details=None):
             update_artifact_status(scope_file, expected_statuses=("draft", "signed"))
         except ValueError as e:
             fail_cli("cbo-sign", str(e))
-        from_phase, to_phase = PHASE_1, PHASE_2
-        default_details = f".bmc-stuff/work/{s_id}-SCOPE.md signed by CBO"
+        details = custom_details if custom_details else f".bmc-stuff/work/{s_id}-SCOPE.md signed by CBO"
+        insert_transition(s_id, PHASE_1, PHASE_2, details)
+        log_event(s_id, "CBO", "SIGN_SCOPE", details, entity_id=s_id)
 
     elif current_phase == PHASE_2:
         blueprint_file = find_work_file(f"{s_id}-BLUEPRINT.md")
         if not blueprint_file:
             fail_cli("cbo-sign", f"Target artifact file not found: {os.path.join(WORK_DIR, f'{s_id}-BLUEPRINT.md')}")
+        testplan_file = find_work_file(f"{s_id}-TESTPLAN.md")
+        if not testplan_file:
+            fail_cli("cbo-sign", f"Target artifact file not found: {os.path.join(WORK_DIR, f'{s_id}-TESTPLAN.md')}")
         unresolved = verify_dependencies_completed(s_id)
         if unresolved:
             deps_str = ", ".join(f"{dep} ({ph})" for dep, ph in unresolved)
-            fail_cli("cbo-sign", f"Cannot unlock Phase 3 for {s_id}. Unresolved dependencies: {deps_str}.")
+            fail_cli("cbo-sign", f"Cannot unlock {PHASE_3} for {s_id}. Unresolved dependencies: {deps_str}.")
         try:
-            update_artifact_status(blueprint_file, expected_statuses=("draft", "signed"))
+            validate_artifact_status(blueprint_file, expected_statuses=("draft", "signed"))
+            validate_artifact_status(testplan_file, expected_statuses=("draft", "signed"))
         except ValueError as e:
             fail_cli("cbo-sign", str(e))
-        from_phase, to_phase = PHASE_2, PHASE_3
-        default_details = f".bmc-stuff/work/{s_id}-BLUEPRINT.md signed by CBO"
 
-    elif current_phase == PHASE_3:
+        update_artifact_status(blueprint_file, expected_statuses=("draft", "signed"))
+        update_artifact_status(testplan_file, expected_statuses=("draft", "signed"))
+        inserted = seed_qa_cases_from_testplan(s_id)
+        if inserted:
+            print(f"[QA-SEED] {s_id}: Seeded {len(inserted)} QA case(s) ({', '.join(inserted)})")
+        details = custom_details if custom_details else f".bmc-stuff/work/{s_id}-BLUEPRINT.md and {s_id}-TESTPLAN.md signed by CBO"
+        insert_transition(s_id, PHASE_2, PHASE_3, details)
+        log_event(s_id, "CBO", "SIGN_DESIGN", details, entity_id=s_id)
+
+    elif current_phase in (PHASE_3, PHASE_4):
         fail_cli(
             "cbo-sign",
-            f"Slice {s_id} is in {PHASE_3}. Complete all tasks, create {s_id}-DEMO.md, and transition to '{PHASE_4}' before CBO sign-off.",
+            f"Slice {s_id} is in {current_phase}. Complete Build and QA certification before CBO validation sign-off in '{PHASE_5}'.",
         )
 
-    elif current_phase == PHASE_4:
+    elif current_phase == PHASE_5:
         demo_file = find_work_file(f"{s_id}-DEMO.md")
         if not demo_file:
             fail_cli("cbo-sign", f"Target artifact file not found: {os.path.join(WORK_DIR, f'{s_id}-DEMO.md')}")
-        from_phase, to_phase = PHASE_4, PHASE_COMPLETED
-        default_details = f".bmc-stuff/work/{s_id}-DEMO.md validated and signed off by CBO"
+        verify_qa_ready_for_validation(s_id, "cbo-sign")
+        details = custom_details if custom_details else f".bmc-stuff/work/{s_id}-DEMO.md validated and signed off by CBO"
+        insert_transition(s_id, PHASE_5, PHASE_COMPLETED, details)
+        log_event(s_id, "CBO", "SIGN_VALIDATION", details, entity_id=s_id)
 
     else:
         fail_cli("cbo-sign", f"Unsupported current phase '{current_phase}' for {s_id}.")
-
-    details = custom_details if custom_details else default_details
-    insert_transition(s_id, from_phase, to_phase, details)
-
-
-def find_latest_fix_file(slice_id):
-    if not os.path.isdir(WORK_DIR):
-        return None
-    s_id = norm_slice(slice_id)
-    pattern = re.compile(rf"^{re.escape(s_id)}-FIX-(\d+)\.md$", re.IGNORECASE)
-    matches = []
-    for entry in os.listdir(WORK_DIR):
-        full = os.path.join(WORK_DIR, entry)
-        if os.path.isfile(full):
-            m = pattern.match(entry)
-            if m:
-                matches.append((int(m.group(1)), full))
-    if not matches:
-        return None
-    matches.sort(key=lambda item: item[0])
-    return matches[-1][1]
 
 
 def cmd_revert(slice_id, custom_details=None):
     s_id = norm_slice(slice_id)
     current_phase = get_current_phase(s_id)
-    if current_phase != PHASE_4:
-        fail_cli("revert", f"Revert is allowed only from '{PHASE_4}'. Current phase for {s_id}: {current_phase}.")
+    if current_phase != PHASE_5:
+        fail_cli("revert", f"Revert is allowed only from '{PHASE_5}'. Current phase for {s_id}: {current_phase}.")
 
     fix_file = find_latest_fix_file(s_id)
     if not fix_file:
@@ -581,11 +922,18 @@ def cmd_revert(slice_id, custom_details=None):
     if reused:
         fail_cli("revert", f"Fix task ID(s) already exist for {s_id}: {', '.join(reused)}. Use new sequential {s_id}-F<N> IDs.")
 
+    fix_case_ids = parse_case_ids_from_markdown(fix_file, s_id, "FTC")
+    existing_cases = {row[0].upper() for row in get_slice_qa_cases(s_id)}
+    reused_cases = [cid for cid in fix_case_ids if cid in existing_cases]
+    if reused_cases:
+        fail_cli("revert", f"Fix QA case ID(s) already exist for {s_id}: {', '.join(reused_cases)}. Use new sequential {s_id}-FTC<N> IDs.")
+
     try:
         update_artifact_status(fix_file, expected_statuses=("draft",))
     except ValueError as e:
         fail_cli("revert", str(e))
 
+    reg_id = f"{s_id}-REG"
     conn = get_conn()
     cursor = conn.cursor()
     for tid in fix_task_ids:
@@ -593,14 +941,48 @@ def cmd_revert(slice_id, custom_details=None):
             "INSERT INTO tasks (slice_id, task_id, status, ping_pong_count) VALUES (?, ?, 'Pending', 0)",
             (s_id, tid),
         )
+    for cid in fix_case_ids:
+        cursor.execute(
+            "INSERT INTO qa_cases (slice_id, case_id, status) VALUES (?, ?, 'Pending')",
+            (s_id, cid),
+        )
+    cursor.execute(
+        """
+        INSERT INTO qa_cases (slice_id, case_id, status, updated_at)
+        VALUES (?, ?, 'Pending', CURRENT_TIMESTAMP)
+        ON CONFLICT(slice_id, case_id) DO UPDATE SET
+            status = 'Pending',
+            updated_at = CURRENT_TIMESTAMP
+        """,
+        (s_id, reg_id),
+    )
+    cursor.execute(
+        """
+        INSERT INTO slice_meta (slice_id, qa_reject_rounds, qa_blocked, awaiting_fix, updated_at)
+        VALUES (?, 0, 0, 0, CURRENT_TIMESTAMP)
+        ON CONFLICT(slice_id) DO UPDATE SET
+            qa_reject_rounds = 0,
+            qa_blocked = 0,
+            awaiting_fix = 0,
+            updated_at = CURRENT_TIMESTAMP
+        """,
+        (s_id,),
+    )
     conn.commit()
     conn.close()
 
     for tid in fix_task_ids:
-        print(f"[TASK] {s_id} - {tid}: Pending (Ping-Pong: 0)")
+        print(f"[TASK] {s_id} - {tid}: Pending")
+        log_event(s_id, "SA", "TASK_REGISTERED", f"Fix task {tid} -> Pending", entity_id=tid)
+    for cid in fix_case_ids:
+        print(f"[QA-CASE] {s_id} - {cid}: Pending")
+        log_event(s_id, "QA", "QA_CASE_PENDING", f"Fix regression case {cid} -> Pending", entity_id=cid)
+    print(f"[QA-CASE] {s_id} - {reg_id}: Pending")
+    log_event(s_id, "QA", "REGRESSION_PENDING", f"Regression gate {reg_id} reset to Pending", entity_id=reg_id)
 
     details = custom_details if custom_details else f"{os.path.basename(fix_file)} signed by CBO; reverted to {PHASE_3}"
-    insert_transition(s_id, PHASE_4, PHASE_3, details)
+    insert_transition(s_id, PHASE_5, PHASE_3, details)
+    log_event(s_id, "CBO", "VALIDATION_REVERT", details, entity_id=s_id)
 
 
 def cmd_abort(slice_id, reason):
@@ -611,6 +993,7 @@ def cmd_abort(slice_id, reason):
 
     from_phase = PHASE_1 if current_phase == "Not Started" else current_phase
     insert_transition(s_id, from_phase, PHASE_ABORTED, reason)
+    log_event(s_id, "CBO", "SLICE_ABORTED", reason, entity_id=s_id)
 
 
 def cmd_transition(slice_id, from_arg, to_arg, details):
@@ -633,19 +1016,27 @@ def cmd_transition(slice_id, from_arg, to_arg, details):
 
     if to_phase == PHASE_ABORTED:
         insert_transition(s_id, from_phase, PHASE_ABORTED, details)
+        log_event(s_id, "CBO", "SLICE_ABORTED", details, entity_id=s_id)
         return
 
     if from_phase == PHASE_4 and to_phase == PHASE_3:
-        fail_cli("transition", f"Use 'bmc-log revert {s_id}' with a Draft {s_id}-FIX-NN.md file to revert from {PHASE_4} to {PHASE_3}.")
+        fail_cli("transition", f"Use 'bmc-log reject {s_id} \"<reason>\"' (or 'bmc-log unblock {s_id} \"<reason>\"' if blocked) to return from {PHASE_4} to {PHASE_3}.")
+
+    if from_phase == PHASE_5 and to_phase == PHASE_3:
+        fail_cli("transition", f"Use 'bmc-log revert {s_id}' with a Draft {s_id}-FIX-NN.md file to revert from {PHASE_5} to {PHASE_3}.")
 
     allowed_next = {
         PHASE_1: PHASE_2,
         PHASE_2: PHASE_3,
         PHASE_3: PHASE_4,
-        PHASE_4: PHASE_COMPLETED,
+        PHASE_4: PHASE_5,
+        PHASE_5: PHASE_COMPLETED,
     }
     if allowed_next.get(from_phase) != to_phase:
         fail_cli("transition", f"Illegal transition '{from_phase}' -> '{to_phase}' for {s_id}.")
+
+    event_role = "CBO"
+    event_type = "PHASE_TRANSITION"
 
     if from_phase == PHASE_1 and to_phase == PHASE_2:
         scope_file = find_work_file(f"{s_id}-SCOPE.md")
@@ -659,31 +1050,80 @@ def cmd_transition(slice_id, from_arg, to_arg, details):
         blueprint_file = find_work_file(f"{s_id}-BLUEPRINT.md")
         if not blueprint_file:
             fail_cli("transition", f"Missing required blueprint file {s_id}-BLUEPRINT.md.")
-        status = get_artifact_status(blueprint_file)
-        if not status or status.lower() != "signed":
-            fail_cli("transition", f"{s_id}-BLUEPRINT.md must have '- **Status:** Signed' (found: '{status}').")
+        bp_status = get_artifact_status(blueprint_file)
+        if not bp_status or bp_status.lower() != "signed":
+            fail_cli("transition", f"{s_id}-BLUEPRINT.md must have '- **Status:** Signed' (found: '{bp_status}').")
+
+        testplan_file = find_work_file(f"{s_id}-TESTPLAN.md")
+        if not testplan_file:
+            fail_cli("transition", f"Missing required test plan file {s_id}-TESTPLAN.md.")
+        tp_status = get_artifact_status(testplan_file)
+        if not tp_status or tp_status.lower() != "signed":
+            fail_cli("transition", f"{s_id}-TESTPLAN.md must have '- **Status:** Signed' (found: '{tp_status}').")
+
         unresolved = verify_dependencies_completed(s_id)
         if unresolved:
             deps_str = ", ".join(f"{dep} ({ph})" for dep, ph in unresolved)
             fail_cli("transition", f"Unresolved dependencies for {s_id}: {deps_str}.")
+        seed_qa_cases_from_testplan(s_id)
 
     elif from_phase == PHASE_3 and to_phase == PHASE_4:
         tasks = get_slice_tasks(s_id)
         if not tasks:
             fail_cli("transition", f"Cannot enter {PHASE_4}: no tasks logged for {s_id}.")
-        not_passed = [f"{t[0]} ({t[1]})" for t in tasks if t[1] != "QA Passed"]
-        if not_passed:
-            fail_cli("transition", f"Cannot enter {PHASE_4}: tasks not QA Passed: {', '.join(not_passed)}.")
-        demo_file = find_work_file(f"{s_id}-DEMO.md")
-        if not demo_file:
-            fail_cli("transition", f"Cannot enter {PHASE_4}: missing {s_id}-DEMO.md.")
+        not_impl = [f"{t[0]} ({t[1]})" for t in tasks if t[1] != "Implemented"]
+        if not_impl:
+            fail_cli("transition", f"Cannot enter {PHASE_4}: tasks not Implemented: {', '.join(not_impl)}.")
 
-    elif from_phase == PHASE_4 and to_phase == PHASE_COMPLETED:
+        meta = get_slice_meta(s_id)
+        if meta["awaiting_fix"]:
+            fail_cli("transition", f"Cannot enter {PHASE_4}: slice {s_id} is awaiting Dev fix after QA rejection. Update fixed task(s) to 'Implemented' first.")
+
+        testplan_file = find_work_file(f"{s_id}-TESTPLAN.md")
+        if not testplan_file:
+            fail_cli("transition", f"Cannot enter {PHASE_4}: missing {s_id}-TESTPLAN.md.")
+        tp_status = get_artifact_status(testplan_file)
+        if not tp_status or tp_status.lower() != "signed":
+            fail_cli("transition", f"Cannot enter {PHASE_4}: {s_id}-TESTPLAN.md must be Signed (found: '{tp_status}').")
+
+        seed_qa_cases_from_testplan(s_id)
+        reg_id = f"{s_id}-REG"
+        conn = get_conn()
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT case_id FROM qa_cases WHERE UPPER(slice_id) = ? "
+            "AND (status = 'Failed' OR (UPPER(case_id) = ? AND status = 'Passed')) ORDER BY id ASC",
+            (s_id, reg_id),
+        )
+        reset_cases = [row[0].upper() for row in cursor.fetchall()]
+        if reset_cases:
+            cursor.execute(
+                "UPDATE qa_cases SET status = 'Pending', updated_at = CURRENT_TIMESTAMP "
+                "WHERE UPPER(slice_id) = ? AND (status = 'Failed' OR (UPPER(case_id) = ? AND status = 'Passed'))",
+                (s_id, reg_id),
+            )
+        conn.commit()
+        conn.close()
+        for cid in reset_cases:
+            ev_type = "REGRESSION_PENDING" if cid == reg_id else "QA_CASE_PENDING"
+            log_event(s_id, "QA", ev_type, f"Case {cid} reset to Pending on Phase 4 re-entry", entity_id=cid)
+        event_role = "SA"
+
+    elif from_phase == PHASE_4 and to_phase == PHASE_5:
+        verify_qa_ready_for_validation(s_id, "transition")
+        event_role = "QA"
+        event_type = "QA_CERTIFIED"
+
+    elif from_phase == PHASE_5 and to_phase == PHASE_COMPLETED:
         demo_file = find_work_file(f"{s_id}-DEMO.md")
         if not demo_file:
             fail_cli("transition", f"Cannot complete {s_id}: missing {s_id}-DEMO.md.")
+        verify_qa_ready_for_validation(s_id, "transition")
+        event_role = "CBO"
+        event_type = "SIGN_VALIDATION"
 
     insert_transition(s_id, from_phase, to_phase, details)
+    log_event(s_id, event_role, event_type, details, entity_id=s_id)
 
 
 def cmd_next_slice():
@@ -697,7 +1137,7 @@ def cmd_next_slice():
 
     conn = get_conn()
     cursor = conn.cursor()
-    for table in ("transitions", "tasks", "events"):
+    for table in ("transitions", "tasks", "qa_cases", "slice_meta", "events"):
         cursor.execute(f"SELECT DISTINCT slice_id FROM {table}")
         for (sid,) in cursor.fetchall():
             m = re.match(r"^S(\d+)$", sid.strip(), re.IGNORECASE)
@@ -711,8 +1151,13 @@ def cmd_next_slice():
 def show_slice(slice_id):
     s_id = norm_slice(slice_id)
     current_phase = get_current_phase(s_id)
+    meta = get_slice_meta(s_id)
+    max_pp = get_max_ping_pong()
+    block_tag = " [BLOCKED]" if meta["qa_blocked"] else ""
+
     print(f"Slice: {s_id}")
     print(f"Current Phase: {current_phase}")
+    print(f"QA Reject Rounds: {meta['qa_reject_rounds']}/{max_pp}{block_tag}")
     print("-" * 50)
 
     conn = get_conn()
@@ -733,29 +1178,45 @@ def show_slice(slice_id):
     print("-" * 50)
 
     cursor.execute(
-        "SELECT task_id, status, ping_pong_count, updated_at FROM tasks WHERE UPPER(slice_id) = ? ORDER BY task_id ASC",
+        "SELECT task_id, status, updated_at FROM tasks WHERE UPPER(slice_id) = ? ORDER BY task_id ASC",
         (s_id,),
     )
     tasks = cursor.fetchall()
-    print("Tasks:")
+    print("Dev Tasks:")
     if tasks:
-        print(f"{'Task ID':<12} | {'Status':<20} | {'Ping-Pong':<9} | {'Updated At'}")
-        print("-" * 65)
+        print(f"{'Task ID':<12} | {'Status':<20} | {'Updated At'}")
+        print("-" * 56)
         for t in tasks:
-            print(f"{t[0]:<12} | {t[1]:<20} | {t[2]:<9} | {t[3]}")
+            print(f"{t[0]:<12} | {t[1]:<20} | {t[2]}")
     else:
         print("  No tasks logged yet.")
     print("-" * 50)
 
     cursor.execute(
-        "SELECT timestamp, agent_role, event_type, message FROM events WHERE UPPER(slice_id) = ? ORDER BY id DESC LIMIT 5",
+        "SELECT case_id, status, updated_at FROM qa_cases WHERE UPPER(slice_id) = ? ORDER BY id ASC",
+        (s_id,),
+    )
+    qa_cases = cursor.fetchall()
+    print("QA Cases:")
+    if qa_cases:
+        print(f"{'Case ID':<14} | {'Status':<12} | {'Updated At'}")
+        print("-" * 50)
+        for qc in qa_cases:
+            print(f"{qc[0]:<14} | {qc[1]:<12} | {qc[2]}")
+    else:
+        print("  No QA cases logged yet.")
+    print("-" * 50)
+
+    cursor.execute(
+        "SELECT timestamp, agent_role, event_type, entity_id, message FROM events WHERE UPPER(slice_id) = ? ORDER BY id DESC LIMIT 10",
         (s_id,),
     )
     events = cursor.fetchall()
-    print("Recent Events (Last 5):")
+    print("Recent Events (Last 10):")
     if events:
         for e in events:
-            print(f"  [{e[0]}] {e[1]} ({e[2]}): {e[3]}")
+            ent = e[3] or s_id
+            print(f"  [{e[0]}] {e[1]} ({e[2]} | {ent}): {e[4]}")
     else:
         print("  No events logged yet.")
     conn.close()
@@ -814,9 +1275,11 @@ def print_usage():
     print("  bmc-log revert <slice_id> [details]")
     print("  bmc-log abort <slice_id> <reason>")
     print("  bmc-log transition <slice_id> <from_phase> <to_phase> <details>")
-    print("  bmc-log task <slice_id> <task_id> <status>")
-    print("  bmc-log reject <slice_id> <task_id> <reason>")
-    print("  bmc-log event <slice_id> <agent_role> <event_type> <message>")
+    print("  bmc-log task <slice_id> <task_id> <status> [--role <role>]")
+    print("  bmc-log qa-case <slice_id> <case_id> <Pending|Passed|Failed>")
+    print("  bmc-log reject <slice_id> <reason>")
+    print("  bmc-log unblock <slice_id> <reason>")
+    print("  bmc-log event <slice_id> <agent_role> <event_type> <message> [--entity <id>]")
     print("  bmc-log active")
     print("  bmc-log status [slice_id]")
     print("  bmc-log show-slice <slice_id>")
@@ -863,19 +1326,48 @@ def main():
             cmd_transition(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5])
 
         elif action == "task":
+            args = sys.argv[2:]
+            role_override = None
+            if "--role" in args:
+                idx = args.index("--role")
+                if idx + 1 >= len(args):
+                    fail_cli(action, "Missing value for --role. Usage: bmc-log task <slice_id> <task_id> <status> [--role <role>]")
+                role_override = args[idx + 1]
+                args = args[:idx] + args[idx + 2:]
+            if len(args) != 3:
+                fail_cli(action, "Invalid arguments for task. Usage: bmc-log task <slice_id> <task_id> <status> [--role <role>]")
+            cmd_task(args[0], args[1], args[2], role_override=role_override)
+
+        elif action == "qa-case":
             if len(sys.argv) != 5:
-                fail_cli(action, "Invalid arguments for task. Usage: bmc-log task <slice_id> <task_id> <status>")
-            cmd_task(sys.argv[2], sys.argv[3], sys.argv[4])
+                fail_cli(action, "Invalid arguments for qa-case. Usage: bmc-log qa-case <slice_id> <case_id> <Pending|Passed|Failed>")
+            cmd_qa_case(sys.argv[2], sys.argv[3], sys.argv[4])
 
         elif action == "reject":
-            if len(sys.argv) < 5:
-                fail_cli(action, "Missing arguments for reject. Usage: bmc-log reject <slice_id> <task_id> <reason>")
-            apply_rejection(sys.argv[2], sys.argv[3], sys.argv[4], emit_event=True)
+            if len(sys.argv) != 4:
+                fail_cli(action, "Invalid arguments for reject. Usage: bmc-log reject <slice_id> <reason>")
+            cmd_reject(sys.argv[2], sys.argv[3])
+
+        elif action == "unblock":
+            if len(sys.argv) != 4:
+                fail_cli(action, "Invalid arguments for unblock. Usage: bmc-log unblock <slice_id> <reason>")
+            cmd_unblock(sys.argv[2], sys.argv[3])
 
         elif action == "event":
-            if len(sys.argv) < 6:
-                fail_cli(action, "Missing arguments for event. Usage: bmc-log event <slice_id> <agent_role> <event_type> <message>")
-            log_event(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5])
+            args = sys.argv[2:]
+            entity_id = None
+            if "--entity" in args:
+                idx = args.index("--entity")
+                if idx + 1 >= len(args):
+                    fail_cli(action, "Missing value for --entity.")
+                entity_id = args[idx + 1]
+                args = args[:idx] + args[idx + 2:]
+            if len(args) == 5 and entity_id is None:
+                entity_id = args[4]
+                args = args[:4]
+            if len(args) != 4:
+                fail_cli(action, "Invalid arguments for event. Usage: bmc-log event <slice_id> <agent_role> <event_type> <message> [--entity <id>]")
+            log_event(args[0], args[1], args[2], args[3], entity_id=entity_id, strict_role=True)
 
         elif action == "active":
             list_active_slices()

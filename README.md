@@ -8,10 +8,10 @@ A minimal, slice-based human/agent software delivery framework for local, monoli
 
 Baremetal-Crew enforces a linear, gated workflow between a human (**CBO**, Chief Baremetal Officer) and four specialized AI crew skills:
 
-1. **Product Owner (`product-owner`):** Interrogates the CBO to freeze functional scope (`SXX-SCOPE.md`).
-2. **Software Architect (`software-architect`):** Breaks down signed scope into an immutable blueprint (`SXX-BLUEPRINT.md`), orchestrates sequential execution, and delivers Phase 4 validation (`SXX-DEMO.md`).
-3. **Fullstack Developer (`fullstack-developer`):** Implements one task at a time with unit/integration tests.
-4. **QA Engineer (`qa-engineer`):** Verifies `Ready for QA` tasks with automated integration/E2E tests.
+1. **Product Owner (`product-owner`):** Interrogates the CBO to freeze observable functional scope (`SXX-SCOPE.md`).
+2. **Software Architect (`software-architect`):** Breaks down signed scope into an immutable blueprint (`SXX-BLUEPRINT.md`), coordinates Phase 2 test-plan alignment, orchestrates Phase 3 Build, and delivers Phase 5 Validation (`SXX-DEMO.md`).
+3. **Fullstack Developer (`fullstack-developer`):** Implements one task at a time with unit/integration tests and testability hooks (`data-testid`, readiness, seed/reset), marking each task `Implemented`.
+4. **QA Engineer (`qa-engineer`):** Owns `SXX-TESTPLAN.md` in Phase 2 and executes black-box E2E + regression verification (`SXX-REG`) against the assembled slice in Phase 4.
 
 For full governance, role boundaries, and precedence rules, see [knowledge/MANIFESTO.md](knowledge/MANIFESTO.md).
 
@@ -31,32 +31,40 @@ sequenceDiagram
     PO->>CBO: SXX-SCOPE.md (Draft)
     CBO->>PO: Approve (bmc-log cbo-sign SXX)
 
-    Note over PO,SA: Phase 2 - The Breakdown
+    Note over PO,SA: Phase 2 - Design
     PO->>SA: Signed scope handoff
-    SA->>CBO: SXX-BLUEPRINT.md + Recommended Skills
-    CBO->>SA: Approve (bmc-log cbo-sign SXX)
+    SA->>QA: SXX-BLUEPRINT.md (Draft)
+    QA->>SA: SXX-TESTPLAN.md (Draft + Testability Contract)
+    SA->>CBO: SXX-BLUEPRINT.md + SXX-TESTPLAN.md + Recommended Skills
+    CBO->>SA: Approve both (bmc-log cbo-sign SXX)
 
-    Note over SA,QA: Phase 3 - Sequential Execution
+    Note over SA,Dev: Phase 3 - Build
     loop Each Task (SXX-01..N)
         SA->>Dev: Assign task
-        Dev->>QA: Ready for QA (code + unit tests)
-        alt Tests Pass
-            QA-->>SA: QA Passed
-        else Tests Fail
-            QA->>SA: bmc-log reject (auto-blocks at max_ping_pong)
-        end
+        Dev-->>SA: Implemented (code + unit tests + testability hooks)
+    end
+    SA->>QA: Transition Phase 3: Build -> Phase 4: QA
+
+    Note over QA,Dev: Phase 4 - QA (Black-Box E2E + Regression)
+    QA->>QA: Boot clean app, run SXX-TC* + SXX-REG
+    alt 100% Passed
+        QA->>SA: Transition Phase 4: QA -> Phase 5: Validation
+    else Failure Found
+        QA->>Dev: bmc-log reject SXX (1 round -> Phase 3: Build; blocks at max_ping_pong)
     end
 
-    Note over CBO,SA: Phase 4 - Validation
+    Note over CBO,SA: Phase 5 - Validation
     SA->>SA: Update root docs (slice-agnostic)
     SA->>CBO: SXX-DEMO.md (+ PR if feature branch)
     alt CBO Green Light
         CBO->>SA: bmc-log cbo-sign SXX (Completed -> work/completed/)
     else Validation Bug
-        SA->>CBO: SXX-FIX-01.md (Draft)
-        CBO->>SA: Approve (bmc-log revert SXX -> Phase 3)
+        SA->>CBO: SXX-FIX-01.md (Draft: SXX-F01 + optional SXX-FTC01)
+        CBO->>SA: Approve (bmc-log revert SXX -> Phase 3: Build)
     end
 ```
+
+> **See v3.0.0 in Action:** Read the step-by-step live case study in [docs/walkthrough-v3.md](docs/walkthrough-v3.md) (backed by [devmunoz/bmc-v3-example-ritmo-vital](https://github.com/devmunoz/bmc-v3-example-ritmo-vital), including a real validation revert, a Playwright-caught JS crash, a round-based QA rejection, and the full SQLite WAL event stream).
 
 ---
 
@@ -93,13 +101,15 @@ curl -L "https://raw.githubusercontent.com/devmunoz/baremetal-crew/master/instal
 
 ### 1. State Machine & Database (`.bmc-stuff/bin/bmc-log`)
 * `next-slice`: Calculate the next unused `SXX` ID across `work/`, `work/completed/`, `work/aborted/`, and `crew.db`.
-* `cbo-sign <SXX> [details]`: Sign `SCOPE.md` (Phase 1→2), `BLUEPRINT.md` (Phase 2→3, checks dependencies), or `DEMO.md` (Phase 4→`Completed`).
-* `revert <SXX> [details]`: Reopen Phase 3 from Phase 4 using a `Draft` `SXX-FIX-NN.md` containing `SXX-F<N>` tasks.
+* `cbo-sign <SXX> [details]`: Sign `SCOPE.md` (Phase 1→2), `BLUEPRINT.md` + `TESTPLAN.md` atomically (Phase 2→3, checks dependencies & seeds `qa_cases`), or `DEMO.md` (Phase 5→`Completed`).
+* `revert <SXX> [details]`: Reopen Phase 3 from Phase 5 using a `Draft` `SXX-FIX-NN.md` containing `SXX-F<N>` tasks (and optional `SXX-FTC<N>` cases), resetting `SXX-REG` to `Pending`.
 * `abort <SXX> <reason>`: Abort an active slice from any phase and archive artifacts to `work/aborted/`.
-* `transition <SXX> <from> <to> <details>`: Enforce validated phase transitions (requires all tasks `QA Passed` and `SXX-DEMO.md` to enter Phase 4).
-* `task <SXX> <TASK-ID> <status>`: Record task progress (`Pending`, `In Development`, `Ready for QA`, `Pending Correction`, `QA Passed`, `Blocked`).
-* `reject <SXX> <TASK-ID> <reason>`: Increment ping-pong counter and auto-block at `max_ping_pong`.
-* `event <SXX> <role> <type> <message>`: Log an audit event.
+* `transition <SXX> <from> <to> <details>`: Enforce validated phase transitions (`Build→QA` requires all tasks `Implemented`; `QA→Validation` requires all `SXX-TC*`, `SXX-FTC*`, and `SXX-REG` `Passed`).
+* `task <SXX> <TASK-ID> <status> [--role <role>]`: Record Dev task progress (`Pending`, `In Development`, `Implemented`, `Pending Correction`, `Blocked`).
+* `qa-case <SXX> <CASE-ID> <Pending|Passed|Failed>`: Record Phase 4 QA case or regression (`SXX-REG`) results.
+* `reject <SXX> <reason>`: Increment slice QA rejection round, return to `Phase 3: Build`, and auto-block at `max_ping_pong`.
+* `unblock <SXX> <reason>`: CBO-authorized escape hatch to reset a QA-blocked slice and return to `Phase 3: Build`.
+* `event <SXX> <role> <type> <message> [--entity <id>]`: Log a structured audit event (`PO`, `SA`, `Dev`, `QA`, `CBO`).
 * `active` / `status [SXX]` / `show-slice <SXX>` / `check-dependency <SXX>` / `audit [limit]`: Query active slices, slice details, dependency completion, and invalid CLI invocations.
 
 ### 2. Configuration (`.bmc-stuff/bin/bmc-config`)
@@ -114,6 +124,13 @@ curl -L "https://raw.githubusercontent.com/devmunoz/baremetal-crew/master/instal
 * `sync [--target <dir>]`: Update already-installed BMC-managed skills to catalog SHAs.
 
 ---
+
+## Migration Guide (v2.x -> v3.0.0)
+
+* **Prerequisite (Close Active Slices):** Complete (`bmc-log cbo-sign`) or abort (`bmc-log abort`) all active slices on v2 before upgrading. `install.sh` halts cleanly without modifying files if active slices exist in `.bmc-stuff/crew.db`.
+* **5-Phase Lifecycle & QA Ownership:** `Phase 2: Design` now pairs `SXX-BLUEPRINT.md` with `SXX-TESTPLAN.md`; `Phase 3: Build` ends when Dev tasks reach `Implemented`; `Phase 4: QA` runs black-box E2E + `SXX-REG`; `Phase 5: Validation` delivers `SXX-DEMO.md`.
+* **Automatic Safe DB Migration:** Once all slices are `Completed` or `Aborted`, `install.sh` creates a preventive backup in `/tmp/<repo>-bmc-backup-<timestamp>/` and runs `bmc-log active` to upgrade `.bmc-stuff/crew.db` to schema v3 while preserving full historical audit data.
+* **Breaking CLI Changes:** `bmc-log task` retires `Ready for QA` and `QA Passed` in favor of `Implemented` + `bmc-log qa-case`; `bmc-log reject <SXX> <reason>` now operates at slice-round granularity.
 
 ## Migration Guide (v1.x -> v2.0.0)
 

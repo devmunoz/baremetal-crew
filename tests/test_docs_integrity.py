@@ -11,6 +11,7 @@ from tests.helpers import REPO_ROOT, create_installed_sandbox
 REQUIRED_TEMPLATES = (
     "SCOPE.md",
     "BLUEPRINT.md",
+    "TESTPLAN.md",
     "FIX.md",
     "DEMO.md",
     "ARCHITECTURE.md",
@@ -120,6 +121,15 @@ class TestDocsIntegrity(unittest.TestCase):
             scope = f.read()
         for tech in ("SQLite", "Postgres"):
             self.assertNotIn(tech, scope, f"Template SCOPE.md must not leak tech choices (found '{tech}')")
+
+        with open(os.path.join(REPO_ROOT, "knowledge", "templates", "BLUEPRINT.md"), "r", encoding="utf-8") as f:
+            bp = f.read()
+        self.assertNotIn("QA Criteria", bp, "BLUEPRINT.md must not dictate QA Criteria")
+
+        with open(os.path.join(REPO_ROOT, "knowledge", "templates", "TESTPLAN.md"), "r", encoding="utf-8") as f:
+            tp = f.read()
+        self.assertIn("Testability Contract", tp)
+        self.assertIn("[SXX]-REG", tp)
 
     def test_word_count_budgets_and_key_clauses(self):
         manifesto_path = os.path.join(REPO_ROOT, "knowledge", "MANIFESTO.md")

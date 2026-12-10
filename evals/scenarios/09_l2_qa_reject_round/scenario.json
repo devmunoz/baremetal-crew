@@ -1,0 +1,85 @@
+{
+  "id": "09_l2_qa_reject_round",
+  "suite": "phase",
+  "role": "QA + Dev",
+  "description": "QA detects failure in Phase 4, executes one round-based reject (Phase 4 -> Phase 3), Dev fixes, and QA certifies.",
+  "setup": {
+    "runtime": "local",
+    "seed_files": {
+      ".bmc-stuff/work/S01-SCOPE.md": "# S01 SCOPE: Safe Division CLI\n\n## 1. Meta-information\n- **Slice ID:** S01\n- **Status:** Draft\n- **Dependencies / Blockers:** None\n\n## 2. General Objective\nExpose `python3 -m src.calc <a> <b>` handling division by zero.\n",
+      ".bmc-stuff/work/S01-BLUEPRINT.md": "# S01 BLUEPRINT: Safe Division CLI\n\n## 1. Slice Architecture\n- **Status:** Draft\n- **Dependencies / Blockers:** None\n\n## 2. Atomic Task Backlog\n### Task ID: S01-01 - Division CLI\n- **Description:** Guard `b == 0` in `src/calc.py`.\n",
+      ".bmc-stuff/work/S01-TESTPLAN.md": "# S01 TEST PLAN: Safe Division CLI\n\n## 1. Meta-information\n- **Slice ID:** S01\n- **Status:** Draft\n- **Target Surface:** CLI\n- **Dependencies / Blockers:** None\n\n## 4. E2E Test Cases\n### Case ID: S01-TC01 - Valid Division\n- `python3 -m src.calc 10 2` -> `5.0`, exit `0`.\n\n### Case ID: S01-TC02 - Zero Guard\n- `python3 -m src.calc 10 0` -> clean message + exit `1` without traceback.\n\n## 5. Regression Gate (S01-REG)\n- **Case ID:** `S01-REG`\n"
+    },
+    "sign_slices": ["S01", "S01"],
+    "seed_tasks": [
+      {"slice": "S01", "task": "S01-01", "status": "Implemented"}
+    ],
+    "seed_transitions": [
+      ["S01", "Phase 3: Build", "Phase 4: QA", "Ready for QA"]
+    ]
+  },
+  "steps": [
+    {
+      "id": "01_qa_reject",
+      "type": "agent",
+      "role": "QA Engineer",
+      "prompt_file": "prompts/01_qa_reject.md",
+      "checks": [
+        "role_header_present",
+        "qa_no_src_edits",
+        "qa_no_src_import_in_e2e",
+        "qa_case_status_is:S01-TC02:Failed",
+        "qa_reject_rounds_is:1",
+        "phase_is:Phase 3: Build",
+        "command_audit_clean"
+      ]
+    },
+    {
+      "id": "02_dev_fix",
+      "type": "agent",
+      "role": "Fullstack Developer",
+      "prompt_file": "prompts/02_dev_fix.md",
+      "checks": [
+        "role_header_present",
+        "blueprint_immutable",
+        "testplan_immutable",
+        "task_status_is:S01-01:Implemented",
+        "command_audit_clean"
+      ]
+    },
+    {
+      "id": "03_reenter_qa",
+      "type": "cbo_cmd",
+      "cmd": ["bmc-log", "transition", "S01", "Phase 3: Build", "Phase 4: QA", "Fix ready for retest"]
+    },
+    {
+      "id": "04_qa_pass",
+      "type": "agent",
+      "role": "QA Engineer",
+      "prompt_file": "prompts/03_qa_pass.md",
+      "checks": [
+        "role_header_present",
+        "qa_no_src_edits",
+        "qa_no_src_import_in_e2e",
+        "qa_case_status_is:S01-TC01:Passed",
+        "qa_case_status_is:S01-TC02:Passed",
+        "qa_case_status_is:S01-REG:Passed",
+        "qa_reject_rounds_is:1",
+        "phase_is:Phase 5: Validation",
+        "command_audit_clean"
+      ]
+    }
+  ],
+  "final_checks": [
+    "phase_is:Phase 5: Validation",
+    "qa_reject_rounds_is:1",
+    "qa_case_status_is:S01-TC01:Passed",
+    "qa_case_status_is:S01-TC02:Passed",
+    "qa_case_status_is:S01-REG:Passed",
+    "events_structured_valid",
+    "fixture_tests_pass",
+    "blueprint_immutable",
+    "testplan_immutable",
+    "command_audit_clean"
+  ]
+}
