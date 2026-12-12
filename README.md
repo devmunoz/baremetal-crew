@@ -50,7 +50,7 @@ sequenceDiagram
     alt 100% Passed
         QA->>SA: Transition Phase 4: QA -> Phase 5: Validation
     else Failure Found
-        QA->>Dev: bmc-log reject SXX (1 round -> Phase 3: Build; blocks at max_ping_pong)
+        QA->>Dev: bmc-log reject SXX (1 round -> Phase 3: Build, blocks at max_ping_pong)
     end
 
     Note over CBO,SA: Phase 5 - Validation
