@@ -15,7 +15,7 @@
       "when_to_use": "Use when Dev or QA faces intermittent failures, regressions, or Pending Correction / FIX tasks.",
       "repo": "obra/superpowers",
       "path": "skills/systematic-debugging",
-      "commit": "22f0b463e7a5e579904dd6211a520321035526f7"
+      "commit": "522986dabe61efd8bee711a6ffe30df679cf6195"
     },
     {
       "name": "safe-refactor",
@@ -39,7 +39,7 @@
       "when_to_use": "Use when a slice introduces complex business rules, state transitions, or core domain entities.",
       "repo": "mattpocock/skills",
       "path": "skills/engineering/domain-modeling",
-      "commit": "f72828b1963140a33111a18bb3c4c64ebac305bc"
+      "commit": "de544d8daf3a6da0c6e55fee8b0c136bef0b1b8e"
     },
     {
       "name": "security-and-hardening",
@@ -71,7 +71,7 @@
       "when_to_use": "Use when the project uses React or Next.js and a slice adds views, state, or data loading.",
       "repo": "vercel-labs/agent-skills",
       "path": "skills/react-best-practices",
-      "commit": "5a37a6329fbad3666c3207392a6a7c0110e92efb"
+      "commit": "18e8440f8e9eebe072fe1617bf19af957e942a97"
     },
     {
       "name": "accessibility-engineering",
