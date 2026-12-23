@@ -15,7 +15,7 @@
       "when_to_use": "Use when Dev or QA faces intermittent failures, regressions, or Pending Correction / FIX tasks.",
       "repo": "obra/superpowers",
       "path": "skills/systematic-debugging",
-      "commit": "22f0b463e7a5e579904dd6211a520321035526f7"
+      "commit": "522986dabe61efd8bee711a6ffe30df679cf6195"
     },
     {
       "name": "safe-refactor",
@@ -39,7 +39,7 @@
       "when_to_use": "Use when a slice introduces complex business rules, state transitions, or core domain entities.",
       "repo": "mattpocock/skills",
       "path": "skills/engineering/domain-modeling",
-      "commit": "f72828b1963140a33111a18bb3c4c64ebac305bc"
+      "commit": "de544d8daf3a6da0c6e55fee8b0c136bef0b1b8e"
     },
     {
       "name": "security-and-hardening",
@@ -47,7 +47,7 @@
       "when_to_use": "Use when a slice handles authentication, untrusted user input, file uploads, or sensitive data.",
       "repo": "addyosmani/agent-skills",
       "path": "skills/security-and-hardening",
-      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488"
+      "commit": "45fa0dce6a1db104b1f6ad9b1616f73f012c9362"
     },
     {
       "name": "performance-optimization",
@@ -71,7 +71,7 @@
       "when_to_use": "Use when the project uses React or Next.js and a slice adds views, state, or data loading.",
       "repo": "vercel-labs/agent-skills",
       "path": "skills/react-best-practices",
-      "commit": "5a37a6329fbad3666c3207392a6a7c0110e92efb"
+      "commit": "18e8440f8e9eebe072fe1617bf19af957e942a97"
     },
     {
       "name": "accessibility-engineering",
@@ -79,7 +79,7 @@
       "when_to_use": "Use when a slice builds forms, navigation, dialogs, or interactive web UI components.",
       "repo": "addyosmani/agent-skills",
       "path": "skills/accessibility-engineering",
-      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488"
+      "commit": "c97645dcad28174d8844da0b6a6df6a891afa6fc"
     },
     {
       "name": "webapp-testing",
@@ -111,7 +111,7 @@
       "when_to_use": "Use when communication_mode is set to ste100 or a slice produces strict technical prose.",
       "repo": "danyuchn/asd-ste100-skill",
       "path": ".",
-      "commit": "c5026c9e262e62bf8c500a46a195a92b2469765f"
+      "commit": "d0840dcf1696a499e86b80a1f49af674b53f419c"
     },
     {
       "name": "caveman",
