@@ -64,7 +64,7 @@ sequenceDiagram
     end
 ```
 
-> **See v3.0.0 in Action:** Read the step-by-step live case study in [docs/walkthrough-v3.md](docs/walkthrough-v3.md) (backed by [devmunoz/bmc-v3-example-ritmo-vital](https://github.com/devmunoz/bmc-v3-example-ritmo-vital), including a real validation revert, a Playwright-caught JS crash, a round-based QA rejection, and the full SQLite WAL event stream).
+> **See v3 in Action:** Read the baseline case study in [docs/walkthroughs/walkthrough-v3.md](docs/walkthroughs/walkthrough-v3.md) (backed by [devmunoz/bmc-v3-example-ritmo-vital](https://github.com/devmunoz/bmc-v3-example-ritmo-vital)), or the 100% local-model run (`qwen4-35b-a3b-ud-iq4_xs`, `$0.00`, `S01` + `S02`) in [docs/walkthroughs/walkthrough-v3-local-model.md](docs/walkthroughs/walkthrough-v3-local-model.md).
 
 ---
 
