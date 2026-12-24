@@ -2,8 +2,9 @@
 
 Can a **35B MoE quantized local model** (`qwen4-35b-a3b-ud-iq4_xs`, **$0.00 API cost**) drive Baremetal-Crew v3 end-to-end across two vertical slices in Docker? This case study audits the complete local run in `bmc-prueba-ritmo-vital`: two real browser/network bugs diagnosed inside Docker Compose, a real `bmc-log` parser bug caught and worked around without touching the binary, **7 context compactions**, a human UI tweak on `S01`, and a **zero-error, zero-rejection `S02`** with a clean `REGRESSION_CONFLICT` handoff.
 
-> **Companion Case Study:** [walkthrough-v3.md](walkthrough-v3.md) (baseline `v3.0.0` reference run)
-> **Source Evidence:** Local `bmc-prueba-ritmo-vital` repo (`crew.db` via `bmc-log`, `git log`, and `S01` Pi session export HTML)
+> **Live Example Branch (orphan):** [devmunoz/bmc-v3-example-ritmo-vital (`qwen4-35b-a3b-ud-iq4_xs`)](https://github.com/devmunoz/bmc-v3-example-ritmo-vital/tree/qwen4-35b-a3b-ud-iq4_xs)
+> **Companion Case Study:** [walkthrough-v3.md](walkthrough-v3.md) (baseline `v3.0.0` reference run on `main`)
+> **Source Evidence:** `crew.db` (via `bmc-log`), `git log`, and full `S01` + `S02` Pi session export HTML
 
 ---
 
