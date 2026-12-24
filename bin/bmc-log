@@ -422,7 +422,10 @@ def parse_artifact_dependencies(slice_id):
         raw_val = match.group(1).strip()
         if raw_val.lower() in ("none", "n/a", "-", "[]", ""):
             continue
-        for token in re.findall(r"\bS\d+\b", raw_val, re.IGNORECASE):
+        if re.match(r"^(?:none|n/a|ningun[oa])\b", raw_val, re.IGNORECASE):
+            continue
+        cleaned_val = re.sub(r"\([^)]*\)", "", raw_val)
+        for token in re.findall(r"\bS\d+\b", cleaned_val, re.IGNORECASE):
             dep_id = token.upper()
             if dep_id != s_id and dep_id not in seen:
                 seen.add(dep_id)
@@ -1268,23 +1271,29 @@ def show_audit(limit=50):
     print("-" * 75)
 
 
+SUBCOMMAND_USAGE = {
+    "next-slice": "bmc-log next-slice",
+    "cbo-sign": "bmc-log cbo-sign <slice_id> [details]",
+    "revert": "bmc-log revert <slice_id> [details]",
+    "abort": "bmc-log abort <slice_id> <reason>",
+    "transition": "bmc-log transition <slice_id> <from_phase> <to_phase> <details>",
+    "task": "bmc-log task <slice_id> <task_id> <status> [--role <role>]",
+    "qa-case": "bmc-log qa-case <slice_id> <case_id> <Pending|Passed|Failed>",
+    "reject": "bmc-log reject <slice_id> <reason>",
+    "unblock": "bmc-log unblock <slice_id> <reason>",
+    "event": "bmc-log event <slice_id> <agent_role> <event_type> <message> [--entity <id>]",
+    "active": "bmc-log active",
+    "status": "bmc-log status [slice_id]",
+    "show-slice": "bmc-log show-slice <slice_id>",
+    "check-dependency": "bmc-log check-dependency <slice_id>",
+    "audit": "bmc-log audit [limit]",
+}
+
+
 def print_usage():
     print("Usage:")
-    print("  bmc-log next-slice")
-    print("  bmc-log cbo-sign <slice_id> [details]")
-    print("  bmc-log revert <slice_id> [details]")
-    print("  bmc-log abort <slice_id> <reason>")
-    print("  bmc-log transition <slice_id> <from_phase> <to_phase> <details>")
-    print("  bmc-log task <slice_id> <task_id> <status> [--role <role>]")
-    print("  bmc-log qa-case <slice_id> <case_id> <Pending|Passed|Failed>")
-    print("  bmc-log reject <slice_id> <reason>")
-    print("  bmc-log unblock <slice_id> <reason>")
-    print("  bmc-log event <slice_id> <agent_role> <event_type> <message> [--entity <id>]")
-    print("  bmc-log active")
-    print("  bmc-log status [slice_id]")
-    print("  bmc-log show-slice <slice_id>")
-    print("  bmc-log check-dependency <slice_id>")
-    print("  bmc-log audit [limit]")
+    for line in SUBCOMMAND_USAGE.values():
+        print(f"  {line}")
 
 
 def main():
@@ -1295,6 +1304,9 @@ def main():
     action = sys.argv[1].lower()
     if action in ("-h", "--help", "help"):
         print_usage()
+        sys.exit(0)
+    if len(sys.argv) >= 3 and sys.argv[2] in ("-h", "--help") and action in SUBCOMMAND_USAGE:
+        print(f"Usage:\n  {SUBCOMMAND_USAGE[action]}")
         sys.exit(0)
 
     init_db()

@@ -279,6 +279,24 @@ class TestBmcLog(unittest.TestCase):
         self.assertEqual(r_block.returncode, 1)
         self.assertIn("Unresolved dependencies", r_block.stdout)
 
+    def test_dependency_parser_ignores_prose_when_none_or_parenthetical(self):
+        self._create_scope("S01", deps="None (filters and counters deferred to S02)")
+        self.assertEqual(run_cmd([self.bmc_log, "cbo-sign", "S01"]).returncode, 0)
+        self._create_blueprint("S01", deps="None — S02 will extend later")
+        self._create_testplan("S01", deps="N/A (see S02)")
+        r_sign = run_cmd([self.bmc_log, "cbo-sign", "S01"])
+        self.assertEqual(r_sign.returncode, 0, msg=r_sign.stdout)
+
+        # Real dep outside parens is still enforced while prose inside parens is ignored
+        self._create_scope("S03", deps="S01 (blocks S04 later)")
+        self.assertEqual(run_cmd([self.bmc_log, "cbo-sign", "S03"]).returncode, 0)
+        self._create_blueprint("S03", deps="S01 (blocks S04 later)")
+        self._create_testplan("S03", deps="S01 (blocks S04 later)")
+        r_block = run_cmd([self.bmc_log, "cbo-sign", "S03"])
+        self.assertEqual(r_block.returncode, 1)
+        self.assertIn("S01", r_block.stdout)
+        self.assertNotIn("S04", r_block.stdout)
+
     def test_abort_from_every_active_phase_and_next_slice_scanning(self):
         # Phase 1 abort
         self._create_scope("S01")
@@ -465,6 +483,14 @@ class TestBmcLog(unittest.TestCase):
         self.assertEqual(r_help.returncode, 0)
         self.assertIn("qa-case", r_help.stdout)
         self.assertIn("unblock", r_help.stdout)
+
+        for subcmd in ("event", "qa-case", "reject"):
+            r_sub = run_cmd([self.bmc_log, subcmd, "--help"])
+            self.assertEqual(r_sub.returncode, 0, msg=f"{subcmd} --help failed: {r_sub.stdout}")
+            self.assertIn(f"bmc-log {subcmd}", r_sub.stdout)
+        r_audit_clean = run_cmd([self.bmc_log, "audit"])
+        self.assertEqual(r_audit_clean.returncode, 0)
+        self.assertIn("No command errors recorded", r_audit_clean.stdout)
 
         run_cmd([self.bmc_log, "task", "S01", "S01-01", "Pending"])
         r_st_all = run_cmd([self.bmc_log, "status"])
