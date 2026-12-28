@@ -31,7 +31,7 @@
       "when_to_use": "Use when designing or changing HTTP endpoints, CLI contracts, or public module interfaces.",
       "repo": "addyosmani/agent-skills",
       "path": "skills/api-and-interface-design",
-      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488"
+      "commit": "6ac63385a3395e2c59a42eb8f0c26cab8f2d9cb5"
     },
     {
       "name": "domain-modeling",
@@ -39,7 +39,7 @@
       "when_to_use": "Use when a slice introduces complex business rules, state transitions, or core domain entities.",
       "repo": "mattpocock/skills",
       "path": "skills/engineering/domain-modeling",
-      "commit": "de544d8daf3a6da0c6e55fee8b0c136bef0b1b8e"
+      "commit": "9ea1c1c10c8cb59cb34d2f9f3c9f20199c144280"
     },
     {
       "name": "security-and-hardening",
@@ -47,7 +47,7 @@
       "when_to_use": "Use when a slice handles authentication, untrusted user input, file uploads, or sensitive data.",
       "repo": "addyosmani/agent-skills",
       "path": "skills/security-and-hardening",
-      "commit": "45fa0dce6a1db104b1f6ad9b1616f73f012c9362"
+      "commit": "e447e87516cd821ab78f45316e8d468b9b8b8dcb"
     },
     {
       "name": "performance-optimization",
@@ -55,7 +55,7 @@
       "when_to_use": "Use when a slice has explicit latency targets, heavy queries, or measurable bottlenecks.",
       "repo": "addyosmani/agent-skills",
       "path": "skills/performance-optimization",
-      "commit": "57d90c8b288b6d87787e6451f24af6e095ef4488"
+      "commit": "c91f1ce199571dd9545b1a531ed82380dd04b221"
     },
     {
       "name": "frontend-design",
